@@ -614,13 +614,42 @@
 
                  ⚠️ "자료를 확인하십시오" 같은 문구는 넣지 않는다 — 그 조합으로 접수한 건이
                  없다고 사용자가 확인했다(2026-08-20). 없는 사고를 알리면 불필요한 점검만 하게 된다. -->
+            <!-- v1.14.22 -->
+            <!-- data-popup: 붙이지 않는다. 데이터 유실·입력 차단이 아니고, 사용자가 확인하거나 손볼 것이 없다.
+                 (내용: 흙토람 2026-12-17 개정 일괄입력 양식 64열 대응 + 분할 경작자 주소 가져오기. SLS-1-302) -->
+            <div class="version-entry">
+                <div class="version-dot latest"></div>
+                <div class="version-card">
+                    <div class="version-card-header">
+                        <div>
+                            <div class="version-meta">
+                                <span class="version-number">v1.14.22</span>
+                                <span class="version-date">2026-12-18</span>
+                            </div>
+                            <div class="version-title">📤 흙토람 개정 일괄입력 양식(2026-12-17)에 맞춰 내보내기와 결과 가져오기를 바꿨습니다</div>
+                        </div>
+                        <div class="badge-row">
+                            <span class="badge badge-latest">★ 최신</span>
+                        </div>
+                    </div>
+                    <ul class="change-list">
+                        <li><strong>흙토람 내보내기 파일의 열 구성과 안내문을 개정 양식(64열)에 맞췄습니다.</strong>
+                            작물명·성토여부·분석값 열의 위치가 바뀌었습니다.</li>
+                        <li>개정 양식의 동의 3항목을 채웁니다. 필수 2칸(AV·AX)은 Y로 기록하고, 선택 1칸(AW)은 Y로 기록된 시료만 Y, 그 외는 N으로 기록합니다.
+                            아직 동의 여부를 입력하는 칸은 없습니다.</li>
+                        <li>개인정보 열(경작자 성명·주소, 농업e지 조회용 생년월일·법인번호 열, 신청인 휴대전화)은 이번 버전에서 채우지 않고 <strong>비워 둡니다.</strong></li>
+                        <li>흙토람 결과 가져오기에서 새 양식의 분할 경작자 주소(시도~공동주택명)를 하나의 주소로 합쳐 도로명주소와 상세주소에 저장합니다.</li>
+                    </ul>
+                </div>
+            </div>
+
             <!-- v1.14.21 -->
             <!-- data-popup: 붙이지 않는다. 이 앱 산출물의 흙토람 업로드 통과는 아직 확인 전이라
                  「이제 올라간다」고 알릴 수 없고, 사용자가 손볼 것도 없다.
                  (내용: SheetJS 출력의 ZIP 포장을 엑셀 저장본처럼 보정 — 내용 목록 파일을 맨 앞으로,
                  쓰이지 않는 바이너리 선언 한 줄 삭제. 토양·퇴비 흙토람·공익직불제 세 내보내기 SLS-1-300) -->
             <div class="version-entry">
-                <div class="version-dot latest"></div>
+                <div class="version-dot"></div>
                 <div class="version-card">
                     <div class="version-card-header">
                         <div>
@@ -629,9 +658,6 @@
                                 <span class="version-date">2026-11-26</span>
                             </div>
                             <div class="version-title">📤 흙토람 내보내기 파일이 업로드 거부될 수 있던 문제를 막도록 파일 구조를 보정했습니다</div>
-                        </div>
-                        <div class="badge-row">
-                            <span class="badge badge-latest">★ 최신</span>
                         </div>
                     </div>
                     <ul class="change-list">

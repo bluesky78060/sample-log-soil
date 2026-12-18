@@ -323,7 +323,7 @@ describe('흙토람 데이터 행 — 열 이동·개인정보·동의 (SLS-1-30
         expect(cell(yes, idx('AW'))).toBe('Y')
         expect(cell(yes, idx('AW'), 6), '하위필지 행도 레코드 값을 따른다').toBe('Y')
         // 동의는 저장 후 수정 불가다 — 느슨한 비교로 잘못된 Y가 나가면 되돌릴 수 없다
-        for (const v of ['N', 'y', ' Y', 'Y ', '', true, 1, 'YES', null, undefined]) {
+        for (const v of ['N', 'y', ' Y', 'Y ', '', true, 1, 'YES', ['Y'], null, undefined]) {
             expect(cell(sheetOf(soilLog({ heuktoramOptionalConsent: v })), idx('AW')), JSON.stringify(v)).toBe('N')
         }
     })

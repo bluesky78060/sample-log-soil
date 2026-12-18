@@ -125,6 +125,10 @@
         { key: 'addressRoad',     label: '농가주소(경작자)', optional: true, gongik: true,
           // '농가' 단독은 성명(name)과 의미 충돌하므로 제외, '농가주소' 등 명시 키워드만 사용
           auto: ['농가주소', '농업인주소', '경영체주소', '경작자주소', '거주지주소', '거주지', '도로명주소', '도로명', '주소도로명', '신청인주소', '의뢰인주소', '대표자주소', 'farmeraddr', 'addressroad', 'roadaddr', 'roadaddress'] },
+        // 키워드가 없다 — 흙토람 64열의 분할 경작자 주소를 조합할 때만 autoMapParsed가 채운다.
+        // ⚠️ '상세주소'를 키워드로 넣으면 지금 lotAddress('주소' 포함)로 가는 서식의 매핑이 바뀐다.
+        { key: 'addressDetail',   label: '상세주소(경작자)', optional: true, gongik: true,
+          auto: [] },
         // 경지구분 1차 (SLS-1-234) — 행마다 다를 수 있다.
         // ⚠️ 헤더가 정확히 '경지구분'이면 1차인지 2차인지 **헤더만으로는 알 수 없다.**
         //    그래도 1차 키워드로 둔다 — 2단 병합 헤더에서 '경지구분'이 붙은 열은
@@ -400,12 +404,13 @@
         return bestN >= 2 ? bestIdx : 0;
     }
 
-    function computeAutoMapping(headers) {
+    function computeAutoMapping(headers, excludeCols) {
         const normHeaders = (headers || []).map((h) => normalizeHeader(h));
+        const skip = new Set(excludeCols || []);
         const candidates = [];
         for (const f of TARGET_FIELDS) {
             normHeaders.forEach((nh, colIdx) => {
-                if (!nh || HEADER_DENYLIST.has(nh)) return;
+                if (!nh || HEADER_DENYLIST.has(nh) || skip.has(colIdx)) return;
                 const score = scoreFieldHeader(f._autoNorm, nh);
                 if (score > 0) candidates.push({ fieldKey: f.key, colIdx, score });
             });
@@ -421,6 +426,85 @@
             if (mapping[c.fieldKey] != null || usedCols.has(c.colIdx)) continue;
             mapping[c.fieldKey] = c.colIdx;
             usedCols.add(c.colIdx);
+        }
+        return mapping;
+    }
+
+    // ── 흙토람 64열(2026-12-17)의 분할 경작자 주소 ──────────────────
+    // 🚨 '경작자 주소'가 U~AB 8칸(시도…공동주택명)으로 나뉘어 있다. 그대로 두면 addressRoad가
+    //    '경작자주소' 키워드로 U 한 칸만 잡아 **시도만 저장된다**(SLS-1-302 R1).
+    //    필드 하나에 열 하나인 매핑 구조라, 조각을 합친 가상 열을 뒤에 붙여 그 열을 매핑한다.
+    const FARMER_ADDR_GROUP = normalizeHeader('경작자 주소');
+    const FARMER_ADDR_PARTS = ['시도', '시군구', '읍면동', '도로명', '본번', '부번', '동/층/호', '(법정동, 공동주택명)']
+        .map(normalizeHeader);
+    const FARMER_ADDR_ROAD_HEADER = '경작자 주소 (조합)';
+    const FARMER_ADDR_DETAIL_HEADER = '경작자 상세주소 (동/층/호)';
+
+    /**
+     * 분할 경작자 주소의 첫 열 위치. 없으면 -1.
+     * 세 모양을 받는다 — ① 2단 병합된 머리글('경작자 주소 시도'…)
+     * ② 원본 3행 머리글('경작자 주소' + 병합 빈 칸 7개) + 아래 줄 소분류
+     * ③ ②에서 소분류 줄을 지운 파일 — 뒤 칸이 '개인 (농업e지 조회용)'일 때만(서식 고유 배치).
+     * ⚠️ ③의 꼬리 확인을 빼지 말 것. '경작자 주소' 뒤에 빈 머리글이 이어지는 다른 서식을 묶게 된다.
+     */
+    function detectSplitFarmerAddress(headers, subRow) {
+        const h = (headers || []).map(normalizeHeader);
+        const s = (subRow || []).map(normalizeHeader);
+        const n = FARMER_ADDR_PARTS.length;
+        for (let c = 0; c + n <= h.length; c++) {
+            if (FARMER_ADDR_PARTS.every((p, k) => h[c + k] === FARMER_ADDR_GROUP + p)) return c;
+            if (h[c] !== FARMER_ADDR_GROUP || !h.slice(c + 1, c + n).every((x) => !x)) continue;
+            if (FARMER_ADDR_PARTS.every((p, k) => s[c + k] === p)) return c;
+            if ((h[c + n] || '').includes('농업e지')) return c;
+        }
+        return -1;
+    }
+
+    /** 조각 8개 → { road, detail }. 도로명주소 표기 순서: 시도 시군구 읍면동 도로명 본번-부번 (참고항목) */
+    function composeFarmerAddress(parts) {
+        const v = (parts || []).map((x) => String(x ?? '').trim());
+        // 소분류 줄(4행)이 데이터로 들어온 경우 — 라벨을 주소로 만들지 않는다
+        if (v.every((x, k) => normalizeHeader(x) === FARMER_ADDR_PARTS[k])) return { road: '', detail: '' };
+        const [sido, sigungu, eup, road, bon, bu, detail, ref] = v;
+        const words = [sido, sigungu, eup, road];
+        if (bon || bu) words.push(bu ? `${bon}-${bu}` : bon);
+        if (ref) words.push(/^\(.*\)$/.test(ref) ? ref : `(${ref})`);
+        return { road: words.filter(Boolean).join(' '), detail };
+    }
+
+    /**
+     * 분할 경작자 주소가 있으면 조합한 가상 열 2개를 headers·rows 끝에 붙인다.
+     * @returns {{headers, rows, farmerAddr: null | {roadCol, detailCol, excludeCols}}}
+     */
+    function withFarmerAddress(headers, rows, subRow) {
+        const start = detectSplitFarmerAddress(headers, subRow);
+        if (start < 0) return { headers, rows, farmerAddr: null };
+        const n = FARMER_ADDR_PARTS.length;
+        const roadCol = headers.length;
+        const outRows = rows.map((r) => {
+            const { road, detail } = composeFarmerAddress(r.slice(start, start + n));
+            return [...r, road, detail];
+        });
+        const excludeCols = Array.from({ length: n }, (_, k) => start + k).concat(roadCol, roadCol + 1);
+        return {
+            headers: [...headers, FARMER_ADDR_ROAD_HEADER, FARMER_ADDR_DETAIL_HEADER],
+            rows: outRows,
+            farmerAddr: { roadCol, detailCol: roadCol + 1, excludeCols },
+        };
+    }
+
+    /**
+     * 파싱 결과 → 자동 매핑. 조각 열과 가상 열은 키워드 추정에서 빼고 가상 열을 직접 건다
+     * (가상 열 이름이 '경작자'(성명)·'주소'(지번주소)에도 걸리기 때문이다).
+     * ⚠️ 다른 열이 이미 addressRoad로 잡혔으면 그 열을 둔다 — 완성 주소 열이 더 믿을 만하다.
+     */
+    function autoMapParsed(parsed) {
+        const fa = parsed.farmerAddr;
+        const mapping = refineMappingByValues(
+            computeAutoMapping(parsed.headers, fa ? fa.excludeCols : []), parsed.rows);
+        if (fa) {
+            if (mapping.addressRoad == null) mapping.addressRoad = fa.roadCol;
+            if (mapping.addressDetail == null) mapping.addressDetail = fa.detailCol;
         }
         return mapping;
     }
@@ -677,6 +761,7 @@
             subCategory: get('subCategory'),
             purpose: get('purpose'),
             note: get('note'),
+            addressDetail: get('addressDetail'),
             businessRegNo: get('businessRegNo'),
             date: get('date'),
             landClass1: cls.value,
@@ -1301,6 +1386,10 @@
                 hasHeader: true,
                 // 공통
                 fieldMapping: {},        // { fieldKey: colIdx }
+                // 조합 주소 가상 열의 현재 위치(없으면 null)와, 가상 열에 걸린 필드 { fieldKey: 0|1 }
+                // — _syncFarmerAddrMapping. 소유를 번호로 추정하지 않고 따로 적는다
+                farmerAddrCol: null,
+                farmerAddrOwned: {},
                 bulkLandClass: LAND_CLASS1_DEFAULT,
                 autoNumber: true,
                 dupPolicy: 'skip',       // 'skip' | 'overwrite'
@@ -1479,6 +1568,7 @@
             if (this._state.mode !== mode) {
                 // 모드 전환 시 인덱스 기반 매핑 초기화 (의미가 다름)
                 this._state.fieldMapping = {};
+                this._state.farmerAddrOwned = {};
             }
             this._state.mode = mode;
             const m = this._els.modal;
@@ -1500,12 +1590,13 @@
 
         _parsePaste() {
             const text = this._state.rawText || '';
-            if (!text.trim()) return { headers: [], rows: [], maxCol: 0 };
+            if (!text.trim()) return { headers: [], rows: [], farmerAddr: null };
             const lines = text.split(/\r?\n/).filter(l => l.length > 0);
             const split = lines.map(l => l.split('\t'));
             const maxCol = split.reduce((mx, r) => Math.max(mx, r.length), 0);
             let headers, rows;
-            if (this._state.hasHeader && split.length > 0) {
+            const hasHeader = this._state.hasHeader && split.length > 0;
+            if (hasHeader) {
                 headers = split[0].slice();
                 rows = split.slice(1);
             } else {
@@ -1517,16 +1608,18 @@
                 while (padded.length < maxCol) padded.push('');
                 return padded.slice(0, maxCol);
             });
-            return { headers, rows, maxCol };
+            while (headers.length < maxCol) headers.push('');
+            return hasHeader ? withFarmerAddress(headers, rows, split[1]) : { headers, rows, farmerAddr: null };
         }
 
         _parseFile() {
             const sheet = this._state.activeSheet ? this._state.sheets[this._state.activeSheet] : null;
-            if (!sheet || !sheet.rows || sheet.rows.length === 0) return { headers: [], rows: [], maxCol: 0 };
+            if (!sheet || !sheet.rows || sheet.rows.length === 0) return { headers: [], rows: [], farmerAddr: null };
             const allRows = sheet.rows;
             const maxCol = sheet.maxCol;
             const hIdx = this._state.headerRowIdx;
             let headers, rows;
+            let subRow = null;
             if (hIdx >= 0 && hIdx < allRows.length) {
                 // 🚨 2단 머리글이면 아래 줄까지 합치고 데이터는 그 다음부터다.
                 //    데이터 시작을 같이 안 옮기면 '1차'·'2차' 줄이 데이터로 섞여 들어간다.
@@ -1537,6 +1630,8 @@
                     ? mergeHeaderRows(allRows[hIdx], allRows[hIdx + 1])
                     : (allRows[hIdx] || []).slice();
                 rows = allRows.slice(hIdx + (twoRow ? 2 : 1));
+                // 합친 머리글에는 소분류가 이미 들어 있다. 안 합쳤으면 아래 줄이 소분류일 수 있다
+                if (!twoRow) subRow = allRows[hIdx + 1];
             } else {
                 headers = Array.from({ length: maxCol }, (_, i) => `열 ${i + 1}`);
                 rows = allRows;
@@ -1551,7 +1646,10 @@
             headers = headers.map(c => this._normalizeCell(c));
             while (headers.length < maxCol) headers.push('');
             headers = headers.slice(0, maxCol);
-            return { headers, rows, maxCol };
+            // ⚠️ '머리글 없음'이면 붙이지 않는다 — 열 이름이 없으니 감지할 근거도 없다
+            return hIdx >= 0 && hIdx < allRows.length
+                ? withFarmerAddress(headers, rows, subRow)
+                : { headers, rows, farmerAddr: null };
         }
 
         _normalizeCell(value) {
@@ -1598,6 +1696,7 @@
                 this._state.activeSheet = sheetNames[0];
                 this._state.headerRowIdx = 0;
                 this._state.fieldMapping = {};
+                this._state.farmerAddrOwned = {};
 
                 // paste 모드에서 파일 드롭 시 file 모드로 전환
                 if (this._state.mode !== 'file') {
@@ -1680,6 +1779,7 @@
                     const v = parseInt(select.value, 10);
                     if (Number.isNaN(v) || v < 0) delete this._state.fieldMapping[f.key];
                     else this._state.fieldMapping[f.key] = v;
+                    this._noteFarmerAddrOwner(f.key);
                     this._recompute(); this._renderPreview();
                 });
                 row.append(label, arrow, select);
@@ -1698,15 +1798,18 @@
         }
 
         _autoMap(silent) {
-            const { headers, rows } = this._parseInput();
-            if (headers.length === 0) {
+            const parsed = this._parseInput();
+            if (parsed.headers.length === 0) {
                 if (!silent) toast('먼저 데이터를 입력/업로드하세요.', 'warning');
                 return;
             }
-            // 순수 매핑 로직은 computeAutoMapping()으로 분리(단위 테스트 대상).
+            // 순수 매핑 로직은 autoMapParsed()로 분리(단위 테스트 대상).
             // 헤더만으로 1차·2차를 가릴 수 없는 '경지구분'은 값을 보고 바로잡는다.
-            const mapping = refineMappingByValues(computeAutoMapping(headers), rows);
-            this._state.fieldMapping = mapping;
+            const mapping = autoMapParsed(parsed);
+            this._applyMapping(mapping, parsed);
+            if (parsed.farmerAddr && mapping.addressRoad === parsed.farmerAddr.roadCol) {
+                toast('경작자 주소 8칸(시도~공동주택명)을 한 주소로 합쳐 가져옵니다.', 'info');
+            }
             this._renderMapping();
             this._recompute(); this._renderPreview();
             const count = Object.keys(mapping).length;
@@ -1754,14 +1857,59 @@
             // ⚠️ _refresh() 뒤에 _autoMap()을 부르면 파싱·미리보기 계산이 **두 번** 돈다
             //    (_autoMap이 이미 _parseInput·_renderMapping·_recompute·_renderPreview를 한다).
             //    행이 수천 개인 파일에서 헤더 행을 한 칸 바꿀 때마다 두 배가 든다.
-            const { headers, rows } = this._parseInput();
-            this._state.fieldMapping = headers.length
-                ? refineMappingByValues(computeAutoMapping(headers), rows)
-                : {};
+            const parsed = this._parseInput();
+            this._applyMapping(parsed.headers.length ? autoMapParsed(parsed) : {}, parsed);
             this._refresh();
         }
 
+        /** 새로 추정한 매핑을 적용한다. 가상 열 소유는 이 순간에만 번호로 판별할 수 있다 */
+        _applyMapping(mapping, parsed) {
+            this._state.fieldMapping = mapping;
+            this._state.farmerAddrCol = parsed.farmerAddr ? parsed.farmerAddr.roadCol : null;
+            this._state.farmerAddrOwned = {};
+            for (const k of Object.keys(mapping)) this._noteFarmerAddrOwner(k);
+        }
+
+        /** 필드 k가 지금 가상 열을 가리키면 소유로 적고, 아니면 지운다 */
+        _noteFarmerAddrOwner(k) {
+            const col = this._state.farmerAddrCol;
+            const v = this._state.fieldMapping[k];
+            if (col != null && (v === col || v === col + 1)) this._state.farmerAddrOwned[k] = v - col;
+            else delete this._state.farmerAddrOwned[k];
+        }
+
+        /**
+         * 조합 주소 가상 열은 **맨 끝**에 붙으므로 열 수가 바뀌면 위치가 밀린다.
+         * 🚨 붙여넣기 칸을 고치면 _refresh()만 돈다 — 매핑을 따라 옮기지 않으면 옛 번호가
+         *    실제 데이터 열을 가리켜 엉뚱한 값이 주소로 저장된다.
+         *    가상 열이 사라졌으면 그 매핑은 지운다 — 남은 번호가 무엇을 가리킬지 모른다.
+         */
+        _syncFarmerAddrMapping(parsed) {
+            const prev = this._state.farmerAddrCol;
+            const next = parsed.farmerAddr ? parsed.farmerAddr.roadCol : null;
+            if (prev === next) return;
+            const m = this._state.fieldMapping;
+            if (prev == null && Object.keys(m).length) {
+                // 서식이 새로 드러났다(소분류 줄을 붙여넣는 등) — 옛 매핑은 조각 열 U(시도)를
+                // 주소로 잡고 있을 수 있다. 머리글이 바뀐 것이니 _remapForNewHeaders처럼 다시 추정한다
+                this._applyMapping(autoMapParsed(parsed), parsed);
+                return;
+            }
+            const owned = this._state.farmerAddrOwned;
+            for (const k of Object.keys(m)) {
+                if (k in owned) {
+                    if (next == null) { delete m[k]; delete owned[k]; } else m[k] = next + owned[k];
+                } else if (next != null && m[k] >= next) {
+                    // 🚨 실제 열이 줄어 사라진 매핑 — 그 번호가 이제 가상 열을 가리킨다.
+                    //    남겨 두면 열이 다시 늘 때 가상 열 매핑과 구분되지 않는다
+                    delete m[k];
+                }
+            }
+            this._state.farmerAddrCol = next;
+        }
+
         _refresh() {
+            this._syncFarmerAddrMapping(this._parseInput());
             this._renderMapping();
             this._recompute();
             this._renderPreview();
@@ -2215,6 +2363,8 @@
         TARGET_FIELDS,
         // 주소 조합 (SLS-1-226)
         buildRecord, buildAddressFields, splitPostcodePrefix, toAsciiDigits, applyAddrLookup,
+        // 흙토람 64열 분할 경작자 주소 (SLS-1-302)
+        detectSplitFarmerAddress, composeFarmerAddress, withFarmerAddress, autoMapParsed,
     };
 
     // 로드 시 1회: 교차 필드 중복 키워드가 있으면 콘솔 경고(개발 보조)

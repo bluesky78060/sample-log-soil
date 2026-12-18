@@ -40,6 +40,18 @@ const FIXTURE = {
         },
         crop: { name: '고추', area: '300', unit: 'pyeong' },
     },
+    // SLS-1-302 S1: 선택 동의 Y 레코드 — 6행 AW가 Y여야 한다
+    {
+        key: 'k2', isSubLot: false, baseReceptionNumber: '502',
+        parcel: { lotAddress: '경상북도 봉화군 봉화읍 문단리 700', category: '밭', purpose: '일반재배', note: '', isMountain: false },
+        log: {
+        name: '김선택', date: '2026-05-01', landClass1: '농가의뢰', receptionNumber: '502',
+        addressRoad: '', address: '', addressDetail: '',
+        subCategory: '밭', purpose: '일반재배', phoneNumber: '0547770502',
+        heuktoramOptionalConsent: 'Y',
+        },
+        crop: { name: '고추', area: '300', unit: 'pyeong' },
+    },
     ],
 };
 
@@ -190,12 +202,17 @@ test.describe('흙토람 내보내기 실제 산출물 (SLS-1-214)', () => {
         const sheet = XLSX.read(fileBytes, { type: 'buffer' }).Sheets['검정정보일괄입력'];
         const v = (ref) => (sheet[ref] && sheet[ref].v != null ? String(sheet[ref].v) : '');
         const personal = ['T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AU'];
-        for (const c of personal) expect(v(`${c}5`), `${c}5`).toBe('');
+        for (const r of [5, 6]) for (const c of personal) expect(v(`${c}${r}`), `${c}${r}`).toBe('');
         expect(['AV5', 'AW5', 'AX5'].map(v)).toEqual(['Y', 'N', 'Y']);
+        expect(v('A6'), '6행이 k2 레코드가 아니다 — 행 순서가 바뀌었다').toBe('필지');
+        expect(v('H6')).toBe('502');
+        expect(['AV6', 'AW6', 'AX6'].map(v), '선택 동의 Y 레코드').toEqual(['Y', 'Y', 'Y']);
         expect(v('AF5'), '작물명은 AF').toBe('고추');
         // fixture 레코드의 이름·전화가 파일 어디에도 없어야 한다
         const all = Object.keys(sheet).filter(k => !k.startsWith('!')).map(v).join('|');
         expect(all, '전화번호가 샜다').not.toContain('0541112222');
         expect(all, '이름이 샜다').not.toContain('홍길동');
+        expect(all, '전화번호가 샜다').not.toContain('0547770502');
+        expect(all, '이름이 샜다').not.toContain('김선택');
     });
 });

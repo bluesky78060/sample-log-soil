@@ -19,6 +19,9 @@
 const { test, expect } = require('@playwright/test');
 const { readFile } = require('node:fs/promises');
 const JSZip = require('jszip');
+const XLSX = require('xlsx-js-style');
+
+let fileBytes;
 
 // golden spec과 같은 구조 — 3행이라 300건 확인창이 뜨지 않는다
 const FIXTURE = {
@@ -34,6 +37,18 @@ const FIXTURE = {
         name: '홍길동', date: '2026-05-01', landClass1: '농가의뢰', receptionNumber: '501',
         addressRoad: '', address: '경상북도 봉화군 봉화읍 문단리 699', addressDetail: '',
         subCategory: '밭', purpose: '일반재배', phoneNumber: '0541112222',
+        },
+        crop: { name: '고추', area: '300', unit: 'pyeong' },
+    },
+    // SLS-1-302 S1: 선택 동의 Y 레코드 — 6행 AW가 Y여야 한다
+    {
+        key: 'k2', isSubLot: false, baseReceptionNumber: '502',
+        parcel: { lotAddress: '경상북도 봉화군 봉화읍 문단리 700', category: '밭', purpose: '일반재배', note: '', isMountain: false },
+        log: {
+        name: '김선택', date: '2026-05-01', landClass1: '농가의뢰', receptionNumber: '502',
+        addressRoad: '', address: '', addressDetail: '',
+        subCategory: '밭', purpose: '일반재배', phoneNumber: '0547770502',
+        heuktoramOptionalConsent: 'Y',
         },
         crop: { name: '고추', area: '300', unit: 'pyeong' },
     },
@@ -61,7 +76,8 @@ async function exportAndOpen(page) {
     ]);
     const path = await download.path();
     expect(path, '다운로드 파일 경로를 받지 못했다').toBeTruthy();
-    return JSZip.loadAsync(await readFile(path));
+    fileBytes = await readFile(path);
+    return JSZip.loadAsync(fileBytes);
 }
 
 /** s= 인덱스를 실제 폰트/테두리/서식으로 해석한다 */
@@ -142,37 +158,61 @@ test.describe('흙토람 내보내기 실제 산출물 (SLS-1-214)', () => {
         expect(s.numFmtId, `A5 xf: ${s.xf}`).toBe(49);
     });
 
-    test('5. 행 높이가 실물과 같다', () => {
+    test('5. 행 높이가 실물과 같다 (2026-12-17 서식)', () => {
         expect(sheetXml).toMatch(/<row r="1"[^>]*ht="31\.5"/);
-        expect(sheetXml).toMatch(/<row r="2"[^>]*ht="309\.75"/);
-        expect(sheetXml).toMatch(/<row r="3"[^>]*ht="17\.45"/);
+        expect(sheetXml).toMatch(/<row r="2"[^>]*ht="351"/);
+        expect(sheetXml).toMatch(/<row r="3"[^>]*ht="33"/);
+        expect(sheetXml).toMatch(/<row r="4"[^>]*ht="33"/);
     });
 
-    test('6. 범례·스페이서 열이 숨김이다', () => {
-        // 1-based 35~41 = 인덱스 34~40
+    test('6. 범례·빈 열 BF~BL만 숨김이다', () => {
+        // 1-based 58~64 = 인덱스 57~63
         // xlsx-js-style은 hidden="true"로 낸다(실물은 "1"). Excel은 둘 다 받는다.
         const HIDDEN = 'hidden="(?:1|true)"';
-        for (let c = 35; c <= 41; c++) {
+        for (let c = 58; c <= 64; c++) {
             expect(sheetXml, `${c}번째 열이 숨김이 아니다`)
                 .toMatch(new RegExp(`<col min="${c}"[^>]*${HIDDEN}`));
         }
-        // 데이터 열은 숨으면 안 된다
-        expect(sheetXml, '1번째 열(필지구분)이 숨었다')
-            .not.toMatch(new RegExp(`<col min="1" [^>]*${HIDDEN}`));
+        // 데이터 열(A~AX)과 보이는 빈 열(AY~BE)은 숨으면 안 된다
+        for (let c = 1; c <= 57; c++) {
+            expect(sheetXml, `${c}번째 열이 숨었다`)
+                .not.toMatch(new RegExp(`<col min="${c}" [^>]*${HIDDEN}`));
+        }
     });
 
-    // 🚨 v1.14.0에서 여기가 어긋나 시료번호·암모니아태질소 입력이 막혔다
-    test('7. 데이터 검증이 F·G·U에 걸린다', () => {
+    // 🚨 v1.14.0에서 여기가 어긋나 시료번호·암모니아태질소 입력이 막혔다.
+    //    2026-12-17 서식에서 성토여부가 U→AG로 갔다 — U에 남으면 경작자 시도 입력이 막힌다.
+    test('7. 데이터 검증이 F·G·AG에 걸린다', () => {
         const dv = [...sheetXml.matchAll(/<dataValidation [^>]*sqref="([A-Z]+)\d+/g)]
         .map(m => m[1]).sort();
-        expect(dv, `실제 sqref: ${dv.join(',')}`).toEqual(['F', 'G', 'U']);
-        expect(dv, 'H는 시료번호다').not.toContain('H');
-        expect(dv, 'AH는 암모니아태질소다').not.toContain('AH');
+        expect(dv, `실제 sqref: ${dv.join(',')}`).toEqual(['AG', 'F', 'G']);
+        expect(dv, 'U는 경작자 주소(시도)다').not.toContain('U');
+        expect(sheetXml).toContain('<formula1>$BG$3:$BJ$3</formula1>');
+        expect(sheetXml).toContain('<formula1>$BK$3:$BL$3</formula1>');
     });
 
     // SLS-1-300: 빌드된 번들에서도 포장 보정이 실제로 걸리는지 (단위 테스트는 소스 텍스트로만 본다)
     test('8. [Content_Types].xml 이 ZIP 첫 엔트리이고 xlsb bin 선언이 없다', () => {
         expect(entryNames[0]).toBe('[Content_Types].xml');
         expect(contentTypes).not.toContain('binary.macroEnabled.main');
+    });
+
+    // SLS-1-302: 빌드된 번들에서도 개인정보 열이 비고 동의가 Y·N·Y인지 (fixture에는 이름·전화가 있다)
+    test('9. 개인정보 열(T~AE, AU)에 셀 값이 없고 동의 AV·AW·AX가 Y·N·Y다', () => {
+        const sheet = XLSX.read(fileBytes, { type: 'buffer' }).Sheets['검정정보일괄입력'];
+        const v = (ref) => (sheet[ref] && sheet[ref].v != null ? String(sheet[ref].v) : '');
+        const personal = ['T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AU'];
+        for (const r of [5, 6]) for (const c of personal) expect(v(`${c}${r}`), `${c}${r}`).toBe('');
+        expect(['AV5', 'AW5', 'AX5'].map(v)).toEqual(['Y', 'N', 'Y']);
+        expect(v('A6'), '6행이 k2 레코드가 아니다 — 행 순서가 바뀌었다').toBe('필지');
+        expect(v('H6')).toBe('502');
+        expect(['AV6', 'AW6', 'AX6'].map(v), '선택 동의 Y 레코드').toEqual(['Y', 'Y', 'Y']);
+        expect(v('AF5'), '작물명은 AF').toBe('고추');
+        // fixture 레코드의 이름·전화가 파일 어디에도 없어야 한다
+        const all = Object.keys(sheet).filter(k => !k.startsWith('!')).map(v).join('|');
+        expect(all, '전화번호가 샜다').not.toContain('0541112222');
+        expect(all, '이름이 샜다').not.toContain('홍길동');
+        expect(all, '전화번호가 샜다').not.toContain('0547770502');
+        expect(all, '이름이 샜다').not.toContain('김선택');
     });
 });

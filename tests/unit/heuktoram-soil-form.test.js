@@ -1,73 +1,78 @@
-import { describe, it, expect, beforeAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 // ⚠️ 커뮤니티 xlsx는 쓰기 시 .s(스타일)를 조용히 버린다. 런타임과 같은
 //    xlsx-js-style을 써야 왕복 검증이 성립한다 (SLS-1-213).
-import * as XLSX from 'xlsx-js-style'
+import * as XLSXStyle from 'xlsx-js-style'
+import JSZip from 'jszip'
 
-// 흙토람 토양 일괄입력 서식(41열) 계약 (SLS-1-210)
+// 흙토람 토양 일괄입력 서식(2026-12-17, 64열 A~BL) 계약 (SLS-1-210 → SLS-1-302)
 //
-// 사용자가 흙토람에서 받은 실물 서식을 fixture로 커밋했다. 우리 산출물이 실물과
+// 사용자가 흙토람에서 내려받은 실물 서식을 fixture로 커밋했다. 우리 산출물이 실물과
 // 어긋나면 사용자가 받은 파일을 흙토람에 그대로 올릴 수 없다.
 //
-// ⚠️ 개수 비교로는 안 된다. SLS-1-200에서 퇴비 서식을 "병합 34개 일치"로 넘겼다가
-//    안내문 4줄 누락·헤더 줄바꿈 소실·셀 타입 3건을 놓쳤다. **문자열 전문을 대조한다.**
-//
-// ⚠️ 이번에도 조사 범위를 좁게 잡아 데이터 검증 열이 어긋난 것을 놓칠 뻔했다.
-//    실물의 sqref·getColumnWidths() 주석·5행 예시값 셋이 F/G/U로 일치하는데
-//    우리만 G/H/AH였다. showErrorMessage="1"이라 Excel이 목록 밖 값을 거부하므로
-//    **시료번호(H)에 숫자를, 암모니아태질소(AH)에 수치를 넣을 수 없었다.**
+// ⚠️ 개수 비교로는 안 된다(SLS-1-200: "병합 34개 일치"로 넘겼다가 안내문 4줄 누락을 놓쳤다).
+//    문자열·위치 전문을 대조하고, 기대값은 손으로 적지 않고 fixture에서 유도한다.
+// 기대값이 실물이 아닌 곳은 결정이다: 예시행 문장 제외, 개인정보 열 비움, 동의값.
 
+const XLSX = XLSXStyle.default || XLSXStyle
 const read = (p) => readFileSync(resolve(process.cwd(), p), 'utf8')
 const SRC = read('src/heuktoram/heuktoram-script.js')
+const FIXTURE = 'tests/fixtures/heuktoram-soil-form.xlsx'
+const SHEET = '검정정보일괄입력'
+const COLS = 64
 
-let ws
-beforeAll(() => {
+let ws, Manager
+let saved
+beforeAll(async () => {
     // jsdom에서는 XLSX.readFile의 fs 접근이 막히므로 버퍼로 읽는다.
-    const buf = readFileSync(resolve(process.cwd(), 'tests/fixtures/heuktoram-soil-form.xlsx'))
-    ws = XLSX.read(buf, { type: 'buffer' }).Sheets['검정정보일괄입력']
-    expect(ws, 'fixture에 검정정보일괄입력 시트가 없다').toBeTruthy()
+    ws = XLSX.read(readFileSync(resolve(process.cwd(), FIXTURE)), { type: 'buffer', cellStyles: true }).Sheets[SHEET]
+    expect(ws, `fixture에 ${SHEET} 시트가 없다`).toBeTruthy()
+    expect(ws['!ref'], '실물은 A~BL 64열이다').toBe('A1:BL6')
+
+    // 런타임(heuktoram-entry.js)과 같은 순서로 싣는다
+    await import('../../src/shared/sanitize.js')
+    await import('../../src/shared/address-parser.js')
+    await import('../../src/soil/soil-log-record.js')
+    await import('../../src/shared/lot-address-parser.js')
+    await import('../../src/shared/xlsx-package.js')
+    await import('../../src/heuktoram/heuktoram-script.js')
+    Manager = window.HeuktoramManager
+
+    saved = { XLSX: globalThis.XLSX, s: globalThis.sanitizeExcelAoa, z: window.JSZip, t: window.showToast }
+    globalThis.XLSX = XLSX
+    globalThis.sanitizeExcelAoa = window.sanitizeExcelAoa
+    window.JSZip = JSZip
+    window.showToast = () => {}
+})
+afterAll(() => {
+    globalThis.XLSX = saved.XLSX; globalThis.sanitizeExcelAoa = saved.s
+    window.JSZip = saved.z; window.showToast = saved.t
 })
 
-/** 소스의 상수 리터럴을 꺼낸다 (export가 없는 파일이라 텍스트로 읽는다) */
-const constOf = (name, re) => eval(SRC.match(re)[1])
-const GUIDE = () => constOf('GUIDE', /const HEUKTORAM_WS_GUIDE = ([\s\S]*?);\n/)
-const TITLE = () => constOf('TITLE', /const HEUKTORAM_WS_TITLE = ('[^']*');/)
-const H3 = () => eval('(' + SRC.match(/const HEUKTORAM_WS_HEADER3 = (\{[\s\S]*?\});/)[1] + ')')
-const H4 = () => eval('(' + SRC.match(/const HEUKTORAM_WS_HEADER4 = (\{[\s\S]*?\});/)[1] + ')')
+const col = (c) => XLSX.utils.encode_col(c)
+const idx = (letters) => XLSX.utils.decode_col(letters)
 
 /**
- * 실물은 줄바꿈이 CRLF, 우리 소스는 LF다. Excel은 둘 다 같은 줄바꿈으로 렌더하므로
- * 기능 차이가 없다 — 비교 전에 맞춘다.
- * ⚠️ xlsx-js-style은 xlsx와 달리 CR을 보존한다. import를 바꾸면 이게 드러난다.
+ * 실물은 줄바꿈이 CRLF, 우리 소스는 LF다. Excel은 둘 다 같은 줄바꿈으로 렌더하므로 비교 전에 맞춘다.
+ * ⚠️ xlsx-js-style은 xlsx와 달리 CR을 보존한다.
  */
 const lf = (v) => String(v).replace(/\r\n/g, '\n')
+const val = (sheet, addr) => (sheet[addr] && sheet[addr].v != null ? lf(sheet[addr].v) : '')
+const real = (addr) => val(ws, addr)
+const hiddenOf = (cols) => cols.map((c, i) => (c && c.hidden ? i : null)).filter(i => i !== null)
 
-const col = (c) => XLSX.utils.encode_col(c)
-
-/**
- * 흙토람 내보내기의 dataStyle을 집는다.
- * ⚠️ `const dataStyle`이 파일에 둘 있다 — 흙토람용과 공익직불제용.
- *    위치를 지정하지 않으면 파일 순서에 의존한다.
- *    앵커는 호출부가 아니라 **메서드 정의**로 잡는다 — 앞쪽에 같은 문자열이 든
- *    주석이 생기면 objectLiteral이 at > -1만 확인하므로 오류가 아니라
- *    잘못된 값을 조용히 돌려준다.
- */
-function soilDataStyle() {
-    const at = SRC.indexOf('applyHeaderStyles(ws, wsData) {')
-    expect(at, 'applyHeaderStyles 정의를 찾지 못했다').toBeGreaterThan(-1)
-    return objectLiteral('const dataStyle', at)
+/** 실물 안내문에서 예시행 문장을 뺀 것 = 우리 기대값 */
+function expectedGuide() {
+    const EXAMPLE = '5번 행의 예시내용을 삭제 후, 양식 변경없이 5행부터 작성하시기 바라며, 원활한'
+    const text = lf(ws['A2'].v)
+    expect(text, '실물 문장이 바뀌었다 — 제외 규칙을 다시 정해야 한다').toContain(EXAMPLE)
+    return text.replace(EXAMPLE, '원활한')
 }
 
 /**
  * 소스의 객체 리터럴을 **실제 평가**해 값을 본다 (SLS-1-212).
- * `toContain("numFmt: '@'")` 같은 문자열 검사는 "그 문자열이 파일 어딘가에 있다"만
- * 증명한다 — 그 값이 실제로 쓰이는지, 뒤에서 덮이지 않는지는 증명하지 못한다.
- *
  * ⚠️ 게으른 정규식은 중첩 괄호(border: { ... })에서 끊긴다 — 괄호 균형으로 잡는다.
- * ⚠️ 파일에 `const dataStyle`이 둘 있다(흙토람, 공익직불제 applyGongikHeaderStyles).
- *    indexOf는 첫 번째를 잡고 그게 흙토람이라 지금은 맞다. 두 메서드 순서가 바뀌면
- *    조용히 엉뚱한 것을 검사하게 된다.
  */
 function objectLiteral(decl, after = 0) {
     const at = SRC.indexOf(`${decl} = {`, after)
@@ -82,153 +87,290 @@ function objectLiteral(decl, after = 0) {
     return new Function(`return ${SRC.slice(i, end)}`)()
 }
 
-describe('흙토람 토양 서식 — 실물 대조', () => {
+/** 흙토람 내보내기의 dataStyle (⚠️ `const dataStyle`이 파일에 둘 있어 메서드 정의를 앵커로 쓴다) */
+function soilDataStyle() {
+    const at = SRC.indexOf('applyHeaderStyles(ws, wsData) {')
+    expect(at, 'applyHeaderStyles 정의를 찾지 못했다').toBeGreaterThan(-1)
+    return objectLiteral('const dataStyle', at)
+}
+
+// 개인정보 없는 합성 시료. 이름·전화·주소·번호 필드를 일부러 채운다 — 출력에 새면 안 된다.
+const PERSONAL = {
+    name: '합성농가', phoneNumber: '010-0000-0000', address: '가상시 가상구 가상로 1',
+    addressRoad: '가상시 가상구 가상로 1', addressDetail: '101호', businessRegNo: '0000000000',
+    birthDate: '19000101', corpNumber: '0000000000000',
+}
+const soilLog = (over = {}) => ({
+    id: 'log-1', receptionNumber: '321', date: '2027-01-05', ...PERSONAL,
+    subCategory: '논', landClass1: '논', purpose: '일반',
+    parcels: [{ id: 'p1', lotAddress: '경상북도 봉화군 봉화읍 내성리 100', isMountain: false,
+        subLots: [{ lotAddress: '경상북도 봉화군 봉화읍 내성리 100-1', crops: [{ name: '콩', area: '50' }] }],
+        crops: [{ name: '벼', area: '1000', code: '' }], category: '논', purpose: '일반', note: '' }],
+    createdAt: '2027-01-05T01:00:00.000Z', ...over
+})
+// 분석값이 전부 달라야 열이 하나 밀렸을 때 잡힌다
+const RESULT = { testDate: '2027-01-20', clay: 'c1', pH: 'p2', organicMatter: 'o3', availableP: 'a4',
+    exK: 'k5', exCa: 'ca6', exMg: 'mg7', silica: 's8', ec: 'e9', limeReq: 'l10', NO3N: 'n11', cec: 'cec12', NH4N: 'nh13' }
+// 실물 헤더 → 우리 결과 필드. 헤더 텍스트는 fixture에서 읽으므로 열 위치는 실물이 정한다
+const RESULT_BY_HEADER = { '점토함량': 'clay', ' pH': 'pH', ' 유기물': 'organicMatter', '유효인산': 'availableP',
+    '교환성 칼륨': 'exK', '교환성 칼슘': 'exCa', '교환성\n마그네슘': 'exMg', '유효규산': 'silica',
+    '전기전도도': 'ec', '석회소요량': 'limeReq', '질산태질소': 'NO3N', '양이온\n치환용량': 'cec', '암모니아태\n질소': 'NH4N' }
+
+/** 생성자(init이 DOM을 요구) 없이 실제 메서드를 쓰는 인스턴스 */
+function manager(log) {
+    const m = Object.create(Manager.prototype)
+    Object.assign(m, { selectedYear: '2027', testResults: {}, selectedKeys: new Set(),
+        preSelectedLogIds: null, collectYearInput: { value: '2027' }, sampleLogs: [log] })
+    m.buildFlatRows()
+    for (const r of m.flatRows) m.testResults[r.key] = { ...RESULT }
+    return m
+}
+/** 실제 buildWorksheetData → aoa_to_sheet */
+const sheetOf = (log) => { const m = manager(log); return XLSX.utils.aoa_to_sheet(m.buildWorksheetData(m.flatRows)) }
+
+/** 실제 exportToHeuktoram을 끝까지 돌려 다운로드될 바이트를 잡는다 */
+async function exportBytes(log) {
+    const m = manager(log)
+    let captured = null
+    m.downloadBuffer = (buf, name) => { captured = { buf, name } }
+    await m.exportToHeuktoram()
+    expect(captured, '내보내기가 다운로드까지 가지 않았다(오류 토스트로 끝났나)').toBeTruthy()
+    return captured.buf
+}
+
+describe('흙토람 토양 서식 — 실물 대조 (2026-12-17 64열)', () => {
     it('1. A1 제목이 실물과 같다', () => {
-        expect(TITLE()).toBe(lf(ws['A1'].v))
+        expect(sheetOf(soilLog()).A1.v).toBe(real('A1'))
     })
 
-    // 🚨 실물을 그대로 복사하면 안 되는 유일한 지점
-    it('2. A2 안내문이 실물과 같다 — 예시행 문장 2개만 뺀다', () => {
-        // 실물은 사용자가 채우는 빈 템플릿이라 5행에 예시가 있다.
-        // 우리 파일은 **5행부터 사용자의 실제 시료**다(1~4행이 제목·안내·헤더).
-        // "5번 행은 예시…삭제 후 작성"을 그대로 두면 안내를 따른 사용자가
-        // 자기 첫 시료를 지운다.
-        const real = lf(ws['A2'].v).split('\n')
-            .filter(l => !l.startsWith('5번 행은 예시'))
-            .map(l => l.replace('5번 행의 예시내용을 삭제 후 작성하시기 바라며, 원활한', '원활한'))
-            .join('\n')
-        expect(GUIDE()).toBe(real)
-        expect(GUIDE().split('\n')).toHaveLength(18)
-        expect(GUIDE(), '예시행 안내가 남으면 사용자가 자기 데이터를 지운다')
-            .not.toContain('5번 행')
+    // 🚨 실물을 그대로 복사하면 안 되는 유일한 문장
+    it('2. 안내문이 실물과 같다 — 예시행 문장만 뺀다', () => {
+        // 우리 파일은 **5행부터 사용자의 실제 시료**다. "5번 행의 예시내용을 삭제"를 두면
+        // 안내를 따른 사용자가 자기 첫 시료를 지운다.
+        const guide = sheetOf(soilLog()).A2.v
+        expect(guide).toBe(expectedGuide())
+        expect(guide.split('\n')).toHaveLength(25)
+        expect(guide, '예시행 안내가 남으면 사용자가 자기 데이터를 지운다').not.toContain('5번 행')
+        expect(guide).toContain('1회당 300건 이하')
     })
 
-    it('3. 3·4행 헤더 41열이 실물과 전부 일치한다', () => {
-        const h3 = H3(), h4 = H4()
+    it('3. 3·4행 헤더 64열이 실물과 전부 일치한다', () => {
+        const ours = sheetOf(soilLog())
         const diffs = []
-        for (const [row, ours] of [[3, h3], [4, h4]]) {
-            for (let c = 0; c < 41; c++) {
-                const real = ws[col(c) + row] ? lf(ws[col(c) + row].v) : undefined
-                if ((real || '') !== (ours[c] || '')) {
-                    diffs.push(`${row}행 ${col(c)}: 실물=${JSON.stringify(real)} 우리=${JSON.stringify(ours[c])}`)
-                }
+        for (const row of [3, 4]) {
+            for (let c = 0; c < COLS; c++) {
+                const o = val(ours, col(c) + row)
+                if (real(col(c) + row) !== o) diffs.push(`${row}행 ${col(c)}: 실물=${JSON.stringify(real(col(c) + row))} 우리=${JSON.stringify(o)}`)
             }
         }
         expect(diffs, diffs.join(' | ')).toEqual([])
+        expect(ours['!ref'], '열이 64개를 넘으면 흙토람 양식이 아니다').toBe('A1:BL6')
     })
 
-    it('4. 필수 항목 * 표시가 12건이다', () => {
-        // 실물이 필수 항목에 *를 붙인다. 줄바꿈까지 실물 그대로다.
-        const starred = Object.values(H3()).filter(v => v.includes('*'))
-        expect(starred).toHaveLength(12)
-        expect(H3()[2], '분석의뢰일 뒤 줄바꿈').toBe('*분석의뢰일\n(접수일자)')
+    it('4. 필수 항목 * 표시가 실물과 같은 12건이다', () => {
+        const ours = sheetOf(soilLog())
+        const starred = (sheet) => Array.from({ length: COLS }, (_, c) => val(sheet, col(c) + '3')).filter(v => v.includes('*'))
+        expect(starred(ours)).toEqual(starred(ws))
+        expect(starred(ours)).toHaveLength(12)
     })
 
-    it('5. 시트명이 실물과 같다', () => {
-        expect(SRC, '흙토람 내보내기 시트명').toContain("book_append_sheet(wb, ws, '검정정보일괄입력')")
+    it('5. 흙토람 시트명이 실물과 같다', () => {
+        expect(SRC).toContain(`book_append_sheet(wb, ws, '${SHEET}')`)
     })
 
     // 🚨 과잉 치환 방어 — 공익직불제는 완전히 다른 서식이다
     it('6. 공익직불제 시트명은 그대로다', () => {
-        expect(SRC, '공익직불제까지 바꾸면 그 기능이 깨진다')
-            .toContain("book_append_sheet(wb, ws, '일괄등록양식')")
+        expect(SRC, '공익직불제까지 바꾸면 그 기능이 깨진다').toContain("book_append_sheet(wb, ws, '일괄등록양식')")
     })
 
-    // 🚨 이번 티켓의 핵심 — 실제 사용자 입력을 막던 버그
-    it('7. 데이터 검증이 F·G·U에 걸린다', () => {
-        const body = SRC.match(/buildDataValidations\(dataRowCount\)[\s\S]*?\n    \}/)[0]
-        expect(body, '용도구분').toContain('sqref: `F${startRow}:F${endRow}`')
-        expect(body, '시행(재배)전후').toContain('sqref: `G${startRow}:G${endRow}`')
-        expect(body, '성토여부').toContain('sqref: `U${startRow}:U${endRow}`')
-        // H는 시료번호, AH는 암모니아태질소다 — 검증이 걸리면 숫자를 못 넣는다
-        expect(body, 'H(시료번호)에 걸리면 안 된다').not.toContain('sqref: `H${startRow}')
-        expect(body, 'AH(암모니아태질소)에 걸리면 안 된다').not.toContain('sqref: `AH${startRow}')
+    // 🚨 열이 어긋나면 showErrorMessage="1" 때문에 그 칸에 값을 못 넣는다 (SLS-1-210)
+    it('7. 데이터 검증이 실물과 같은 F·G·AG 열에, 실물과 같은 목록으로 걸린다', async () => {
+        const sheetXml = await (await JSZip.loadAsync(readFileSync(resolve(process.cwd(), FIXTURE))))
+            .file('xl/worksheets/sheet1.xml').async('string')
+        const realDv = Object.fromEntries([...sheetXml.matchAll(/<dataValidation [^>]*sqref="([A-Z]+)\d+:[^"]*"><formula1>([^<]*)<\/formula1>/g)]
+            .map(m => [m[1], m[2]]))
+        const dv = manager(soilLog()).buildDataValidations(3)
+        const cols = dv.map(v => v.sqref.match(/^([A-Z]+)/)[1])
+        expect([...cols].sort()).toEqual(Object.keys(realDv).sort())
+        expect([...cols].sort()).toEqual(['AG', 'F', 'G'])
+        // U는 이제 경작자 주소(시도)다 — 걸리면 시도를 못 넣는다
+        expect(cols).not.toContain('U')
+        // formula1 문자열 그대로: F·G는 범례 셀 참조, AG는 인라인 목록
+        const ours = Object.fromEntries(dv.map(v => [v.sqref.match(/^([A-Z]+)/)[1],
+            v.formula || `"${v.options.join(',')}"`]))
+        expect(ours).toEqual(realDv)
+        // 참조가 가리키는 셀이 우리 산출물에서도 실물 범례와 같은지
+        const s = sheetOf(soilLog())
+        for (const a of ['BG3', 'BH3', 'BI3', 'BJ3', 'BK3', 'BL3']) expect(val(s, a), a).toBe(real(a))
     })
 
-    it('8. 검증 목록이 실물처럼 범례 셀을 참조한다', () => {
-        const body = SRC.match(/buildDataValidations\(dataRowCount\)[\s\S]*?\n    \}/)[0]
-        expect(body).toContain("formula: '$AJ$3:$AM$3'")
-        expect(body).toContain("formula: '$AN$3:$AO$3'")
+    it('8. 검증 범위가 열 전체다', () => {
+        // 데이터 행 수로 끊으면 사용자가 행을 덧붙였을 때 그 행에는 드롭다운도 오입력 차단도 없다.
+        const dv = manager(soilLog()).buildDataValidations(3)
+        for (const v of dv) expect(+v.sqref.split(':')[1].replace(/[A-Z]/g, ''), v.sqref).toBe(1048576)
+        expect(manager(soilLog()).buildDataValidations(0)).toEqual([])
     })
 
-    it('9. 행 높이가 실물과 같다', () => {
-        // 이전 값 30 / 369.5는 근거 없이 물려받은 것이었다 (실물은 31.5 / 309.75).
-        expect(SRC).toContain('hpt: 31.5')
-        expect(SRC).toContain('hpt: 309.75')
-        expect(SRC).toContain('hpt: 17.45')
+    it('9. 병합이 실물 35개와 범위까지 같다', () => {
+        const sheet = {}
+        manager(soilLog()).applyHeaderMerges(sheet)
+        const norm = (ms) => ms.map(m => XLSX.utils.encode_range(m)).sort()
+        expect(norm(sheet['!merges'])).toEqual(norm(ws['!merges']))
+        expect(sheet['!merges']).toHaveLength(35)
     })
 
-    it('10. 숨김이 스페이서·범례 열에만 걸린다', () => {
-        // ⚠️ 개수만 세면 **엉뚱한 7개**를 숨겨도 통과한다. 이 파일 머리말이
-        //    경계한 바로 그 함정이라(SLS-1-200) 위치를 본다.
-        const widths = SRC.match(/getColumnWidths\(\) \{[\s\S]*?\n    \}/)[0]
-        const entries = [...widths.matchAll(/\{[^}]*\},\s*\/\/ \[(\d+)\]/g)]
-        const hidden = entries.filter(m => m[0].includes('hidden: true')).map(m => +m[1])
-        expect(hidden, '스페이서(34) + 범례(35~40)').toEqual([34, 35, 36, 37, 38, 39, 40])
-        // 데이터 열(0~33)은 하나도 숨으면 안 된다
-        const dataHidden = entries.filter(m => +m[1] <= 33 && m[0].includes('hidden: true'))
-        expect(dataHidden.map(m => +m[1]), '데이터 열이 숨으면 사용자가 입력을 못 한다').toEqual([])
+    it('10. 숨김이 실물과 같은 BF~BL에만 걸리고 데이터 열은 보인다', () => {
+        // ⚠️ 개수만 세면 엉뚱한 7개를 숨겨도 통과한다 — 위치를 본다
+        const widths = manager(soilLog()).getColumnWidths()
+        expect(widths).toHaveLength(COLS)
+        expect(hiddenOf(widths)).toEqual(hiddenOf(ws['!cols']))
+        expect(hiddenOf(widths)).toEqual([57, 58, 59, 60, 61, 62, 63])
     })
 
-    it('11. 검증 범위가 열 전체다', () => {
-        // 데이터 행 수로 끊으면 사용자가 행을 덧붙였을 때 그 행에는
-        // 드롭다운도 오입력 차단도 없다. 실물은 F3:F1048576처럼 열 전체다.
-        const body = SRC.match(/buildDataValidations\(dataRowCount\)[\s\S]*?\n    \}/)[0]
-        expect(body).toContain('const endRow = 1048576')
-    })
-
-    it('12. 병합이 실물과 같다 (30개, 범위까지)', () => {
-        const merges = SRC.match(/applyHeaderMerges\(ws\) \{[\s\S]*?\n    \}/)[0]
-        const ours = [...merges.matchAll(/\{ s: \{ r: (\d+), c: (\d+) \}, e: \{ r: (\d+), c: (\d+) \} \}/g)]
-            .map(m => XLSX.utils.encode_range({
-                s: { r: +m[1], c: +m[2] }, e: { r: +m[3], c: +m[4] }
-            })).sort()
-        const real = (ws['!merges'] || []).map(m => XLSX.utils.encode_range(m)).sort()
-        expect(ours).toEqual(real)
-    })
-
-    // 🚨 SLS-1-210이 놓쳤던 것 — 메인 이식 중 전수 대조로 발견 (SLS-1-212)
-    it('13. 데이터 셀이 텍스트 서식이다', () => {
-        // 없으면 사용자가 내보낸 뒤 날짜 칸을 고칠 때 Excel이 일련번호로 바꿔
-        // 업로드가 깨진다. 퇴비는 SLS-1-200에서 이미 강제했는데 토양만 빠져 있었다.
+    // 🚨 SLS-1-210이 놓쳤던 것 (SLS-1-212)
+    it('11. 데이터 셀이 텍스트 서식이다', () => {
+        // 없으면 사용자가 날짜 칸을 고칠 때 Excel이 일련번호로 바꾼다. 실물 데이터 셀도 '@'다.
+        expect(ws.A5.z).toBe('@')
         expect(soilDataStyle().numFmt).toBe('@')
     })
 
-    it('14. 안내문이 굵은 빨강 + 아래 테두리다', () => {
+    it('12. 안내문이 굵은 빨강 + 아래 테두리다', () => {
         // 실물 fontId 4 = <b/> + color indexed="10", borderId 4 = bottom thin.
-        // A1은 테두리가 없어 우연이 아니다. 경고문이 눈에 띄어야 읽는다.
         const a2 = objectLiteral('cellA2.s')
         expect(a2.font.bold).toBe(true)
         expect(a2.font.color.rgb).toBe('FFFF0000')
         expect(a2.border.bottom.style).toBe('thin')
     })
 
-    // 🚨 여기까지는 "그 객체가 소스에 있다"만 증명했다 (SLS-1-213).
-    //    xlsx-js-style이 실제 .xlsx로 직렬화하는지는 사람이 손으로만 확인했다.
-    //    이제 테스트가 한다 — 프로덕션과 **같은 write 옵션**으로 돌린다.
-    //
-    // ⚠️ 이 테스트가 증명하지 못하는 것: 내보내기 코드가 이 객체를 실제 셀에 **붙이는지**.
-    //    → tests/e2e/heuktoram-export-real-output.spec.js가 덮는다 (SLS-1-214).
-    //      실제 다운로드 파일의 셀 s= 인덱스를 해석해 확인한다.
-    it('15. 추출한 스타일 객체가 올바른 OOXML로 직렬화된다', async () => {
-        const JSZip = (await import('jszip')).default
-
+    // 셀에 실제로 붙는지는 아래 「내보내기 실행」 묶음과 e2e(heuktoram-export-real-output)가 본다
+    it('13. 추출한 스타일 객체가 올바른 OOXML로 직렬화된다', async () => {
         const sheet = XLSX.utils.aoa_to_sheet([['guide'], ['data']])
-        sheet.A1.s = objectLiteral('cellA2.s')   // 안내문 스타일
-        sheet.A2.s = soilDataStyle()             // 데이터 셀 스타일
+        sheet.A1.s = objectLiteral('cellA2.s')
+        sheet.A2.s = soilDataStyle()
         const wb = XLSX.utils.book_new()
         XLSX.utils.book_append_sheet(wb, sheet, 'T')
-
-        const zip = await JSZip.loadAsync(
-            XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+        const zip = await JSZip.loadAsync(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
         const styles = await zip.file('xl/styles.xml').async('string')
-
-        // 데이터 셀 — 텍스트 서식이 아니면 사용자가 고친 날짜가 숫자로 바뀐다
         expect(styles, 'numFmt @ → numFmtId 49').toContain('numFmtId="49"')
         expect(styles).toContain('applyNumberFormat="1"')
-        // 안내문 — 굵은 빨강 + 아래 구분선
         expect(styles, '굵게').toContain('<b/>')
         expect(styles, '빨강').toContain('rgb="FFFF0000"')
         expect(styles, '아래 테두리').toContain('<bottom style="thin">')
+    })
+})
+
+describe('흙토람 데이터 행 — 열 이동·개인정보·동의 (SLS-1-302)', () => {
+    // 실물 헤더 위치로 데이터 칸을 찾는다 — 우리 헤더가 아니라 fixture가 기준이다
+    const realCol = (row, text) => {
+        for (let c = 0; c < COLS; c++) if (real(col(c) + row) === text) return c
+        throw new Error(`실물 ${row}행에 ${JSON.stringify(text)}가 없다`)
+    }
+    const cell = (sheet, c, r = 5) => sheet[col(c) + r] ? sheet[col(c) + r].v : ''
+
+    it('작물명·성토여부·분석값 13개가 실물 헤더 바로 아래에 들어간다 (구 T~AH → AF~AT)', () => {
+        const s = sheetOf(soilLog())
+        expect(realCol(3, ' *작물명 또는\n작물코드')).toBe(idx('AF'))
+        expect(cell(s, realCol(3, ' *작물명 또는\n작물코드'))).toBe('벼')
+        expect(cell(s, realCol(3, ' *작물명 또는\n작물코드'), 6), '하위필지 행').toBe('콩')
+        expect(cell(s, realCol(3, '*성토여부'))).toBe('미해당')
+        expect(cell(sheetOf(soilLog({ parcels: [{ ...soilLog().parcels[0], category: '성토' }] })), idx('AG')), '성토').toBe('해당')
+        for (const [header, field] of Object.entries(RESULT_BY_HEADER)) {
+            expect(cell(s, realCol(3, header)), header).toBe(RESULT[field])
+        }
+        expect(realCol(3, '암모니아태\n질소')).toBe(idx('AT'))
+    })
+
+    it('A~S(0~18)는 구 양식과 같은 자리·같은 값이다', () => {
+        const s = sheetOf(soilLog())
+        expect([0, 1, 2, 3, 5, 7, 8, 9, 10, 11, 13, 17, 18].map(c => cell(s, c))).toEqual(
+            ['필지', '2027', '2027-01-05', '논', '일반적인토양검정-0', '321', '경상북도', '봉화군', '봉화읍', '내성리', '100', '1000', '2027-01-20'])
+        expect(cell(s, 0, 6)).toBe('하위필지')
+    })
+
+    it('개인정보 열(T 경작자명, U~AB 주소, AC~AE 조회용, AU 휴대전화)은 레코드에 값이 있어도 비어 있다', () => {
+        // 선택 동의가 Y여도 1단계는 비운다 — 채우는 것은 시험 업로드 뒤 후속 티켓
+        const s = sheetOf(soilLog({ heuktoramOptionalConsent: 'Y' }))
+        const personal = [...Array.from({ length: idx('AE') - idx('T') + 1 }, (_, i) => idx('T') + i), idx('AU')]
+        expect(personal).toHaveLength(13)
+        for (const r of [5, 6]) {
+            for (const c of personal) expect(cell(s, c, r), `${col(c)}${r}`).toBe('')
+        }
+        const text = JSON.stringify(Object.entries(s).filter(([a]) => !a.startsWith('!')).map(([, v]) => v.v))
+        for (const v of Object.values(PERSONAL)) expect(text, `${v}가 출력에 샜다`).not.toContain(v)
+    })
+
+    it('AY~BL 데이터 행은 비어 있다 (범례는 3행에만)', () => {
+        const s = sheetOf(soilLog())
+        for (const r of [5, 6]) {
+            for (let c = idx('AY'); c < COLS; c++) expect(cell(s, c, r), `${col(c)}${r}`).toBe('')
+        }
+    })
+
+    it('AV(흙토람 필수)·AX(제3자 필수)는 Y, AW(흙토람 선택)는 기본 N', () => {
+        const s = sheetOf(soilLog())
+        expect(realCol(4, '흙토람 제공 동의(필수)')).toBe(idx('AV'))
+        expect(realCol(4, '흙토람 제공 동의(선택)')).toBe(idx('AW'))
+        expect(realCol(4, '제3자 \n제공동의(필수)')).toBe(idx('AX'))
+        for (const r of [5, 6]) {
+            expect(cell(s, idx('AV'), r)).toBe('Y')
+            expect(cell(s, idx('AW'), r)).toBe('N')
+            expect(cell(s, idx('AX'), r)).toBe('Y')
+        }
+    })
+
+    it("AW는 레코드의 heuktoramOptionalConsent가 정확히 'Y'일 때만 Y다", () => {
+        const yes = sheetOf(soilLog({ heuktoramOptionalConsent: 'Y' }))
+        expect(cell(yes, idx('AW'))).toBe('Y')
+        expect(cell(yes, idx('AW'), 6), '하위필지 행도 레코드 값을 따른다').toBe('Y')
+        // 동의는 저장 후 수정 불가다 — 느슨한 비교로 잘못된 Y가 나가면 되돌릴 수 없다
+        for (const v of ['N', 'y', ' Y', 'Y ', '', true, 1, 'YES', ['Y'], null, undefined]) {
+            expect(cell(sheetOf(soilLog({ heuktoramOptionalConsent: v })), idx('AW')), JSON.stringify(v)).toBe('N')
+        }
+    })
+})
+
+describe('흙토람 내보내기 실행 — 다운로드될 파일을 실물과 대조', () => {
+    let out, outWs, sheetXml
+    beforeAll(async () => {
+        const buf = await exportBytes(soilLog())
+        out = await JSZip.loadAsync(buf)
+        outWs = XLSX.read(new Uint8Array(buf), { type: 'array', cellStyles: true }).Sheets[SHEET]
+        sheetXml = await out.file('xl/worksheets/sheet1.xml').async('string')
+    })
+
+    it('시트명·범위·1~4행 셀이 실물과 같다 (안내문은 예시 문장만 다르다)', () => {
+        expect(outWs).toBeTruthy()
+        expect(outWs['!ref']).toBe('A1:BL6')
+        for (const r of [1, 3, 4]) {
+            for (let c = 0; c < COLS; c++) expect(val(outWs, col(c) + r), `${col(c)}${r}`).toBe(real(col(c) + r))
+        }
+        expect(lf(outWs.A2.v)).toBe(expectedGuide())
+    })
+
+    it('병합·행 높이·숨김 열이 실물과 같다', () => {
+        const norm = (ms) => ms.map(m => XLSX.utils.encode_range(m)).sort()
+        expect(norm(outWs['!merges'])).toEqual(norm(ws['!merges']))
+        expect(outWs['!rows'].slice(0, 4).map(r => r.hpt)).toEqual(ws['!rows'].slice(0, 4).map(r => r.hpt))
+        expect(ws['!rows'].slice(0, 4).map(r => r.hpt), '실물 행 높이').toEqual([31.5, 351, 33, 33])
+        expect(hiddenOf(outWs['!cols'])).toEqual(hiddenOf(ws['!cols']))
+    })
+
+    it('검증이 F·G·AG로 들어가고 포장 보정을 거쳤다 (CT 첫 엔트리 + xlsb bin 선언 없음)', async () => {
+        expect([...sheetXml.matchAll(/sqref="([A-Z]+)5:/g)].map(m => m[1])).toEqual(['F', 'G', 'AG'])
+        expect(Object.keys(out.files)[0]).toBe('[Content_Types].xml')
+        expect(await out.file('[Content_Types].xml').async('string')).not.toContain('binary.macroEnabled.main')
+    })
+
+    it('데이터 행: 개인정보 열은 비고, 동의는 Y·N·Y다', () => {
+        for (const a of ['T5', 'U5', 'AB5', 'AC5', 'AD5', 'AE5', 'AU5']) expect(outWs[a]?.v ?? '', a).toBe('')
+        expect(['AV5', 'AW5', 'AX5'].map(a => outWs[a].v)).toEqual(['Y', 'N', 'Y'])
+        expect(outWs.AF5.v).toBe('벼')
+        expect(outWs.AT5.v).toBe(RESULT.NH4N)
+    })
+
+    it("선택 동의 'Y' 레코드는 파일에서도 AW=Y다", async () => {
+        const buf = await exportBytes(soilLog({ heuktoramOptionalConsent: 'Y' }))
+        const s = XLSX.read(new Uint8Array(buf), { type: 'array' }).Sheets[SHEET]
+        expect(['AV5', 'AW5', 'AX5'].map(a => s[a].v)).toEqual(['Y', 'Y', 'Y'])
     })
 })

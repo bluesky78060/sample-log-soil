@@ -174,7 +174,7 @@ describe("'대상지'를 지번주소로 읽는다", () => {
         }
 
         it.each([
-            ['토양 41열', 'HEUKTORAM_WS_HEADER3', 'HEUKTORAM_WS_HEADER4', 41],
+            ['토양 64열', 'HEUKTORAM_WS_HEADER3', 'HEUKTORAM_WS_HEADER4', 64],
             ['공익직불제', 'GONGIK_WS_HEADER2', 'GONGIK_WS_HEADER3', 40],
         ])('20. %s 양식의 분할 주소 조각이 지번주소를 차지하지 않는다', (_l, h3, h4, cols) => {
             const merged = fns.mergeHeaderRows(toArr(objOf(h3), cols), toArr(objOf(h4), cols))

@@ -165,6 +165,22 @@ const GONGIK_WS_HEADER3 = {
 };
 
 /**
+ * 흙토람 AU(신청인 휴대전화) 값. 010으로 시작하는 11자리만, 아니면 '' (SLS-1-304).
+ * 정규화(하이픈·공백·+82·0082·전각)는 sample-log-electron의 farmer-id.js normalizePhone과 같은 규칙이다.
+ * soil에는 그 모듈이 없어 여기 둔다.
+ */
+function heuktoramMobile(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return '';
+    const raw = String(value).normalize('NFKC').trim();
+    let digits = raw.replace(/\D/g, '');
+    if (/^\+\s*82/.test(raw)) digits = digits.slice(2);
+    else if (digits.startsWith('0082')) digits = digits.slice(4);
+    else return /^010\d{8}$/.test(digits) ? digits : '';
+    if (!digits.startsWith('0')) digits = `0${digits}`;
+    return /^010\d{8}$/.test(digits) ? digits : '';
+}
+
+/**
  * 공익직불제 양식 행 생성. 맵 키는 C 기준 상대 인덱스 → C 오프셋 적용해 절대 인덱스에 배치.
  * 0~39 범위를 벗어난 키는 무시하고 경고(외부 양식 열 수 보호).
  */
@@ -1346,6 +1362,14 @@ class HeuktoramManager {
             }
         }
 
+        const consentCheck = this.checkOptionalConsent(targetRows);
+        if (consentCheck.mixed.length > 0) {
+            const list = consentCheck.mixed.join(', ');
+            if (!confirm(`시료번호 ${list}: 같은 접수 안에서 흙토람 선택 동의가 행마다 다릅니다.\n흙토람에 올린 동의는 나중에 고칠 수 없습니다. 토양 접수에서 맞춘 뒤 내보내는 것을 권합니다.\n그대로 내보내시겠습니까?`)) {
+                return;
+            }
+        }
+
         try {
             const wb = XLSX.utils.book_new();
             const wsData = this.buildWorksheetData(targetRows);
@@ -1404,6 +1428,9 @@ class HeuktoramManager {
 
             if (window.showToast) {
                 window.showToast(`${targetRows.length}건 흙토람 서식으로 내보냈습니다.`, 'success');
+                if (consentCheck.nonMobile.length > 0) {
+                    window.showToast(`휴대전화(010 11자리)가 아니어서 휴대전화 칸을 비운 시료번호: ${consentCheck.nonMobile.join(', ')}`, 'warning');
+                }
             }
         } catch (e) {
             (window.logger?.error || console.error)('흙토람 내보내기 실패:', e);
@@ -1519,6 +1546,30 @@ class HeuktoramManager {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    /** H열 시료번호 — 작물 분할 접수(321-1)는 기본번호로 묶는다 */
+    sampleNumberOf(row) {
+        return row.baseReceptionNumber || String(row.log.receptionNumber || '').replace(/-\d+$/, '') || '';
+    }
+
+    /**
+     * 내보내기 전 선택 동의 점검 (SLS-1-304).
+     * mixed: 같은 시료번호 안에서 AW가 갈린 번호 — 단건 수정이 그룹 중 한 건만 바꾸면 생긴다. 어느 쪽이 맞는지 몰라 고치지 않는다.
+     * nonMobile: 동의했지만 010 11자리가 아니어서 AU를 비운 번호.
+     */
+    checkOptionalConsent(rows) {
+        const consentByNumber = new Map();
+        const nonMobile = new Set();
+        for (const row of rows) {
+            const no = this.sampleNumberOf(row);
+            const consent = row.log.heuktoramOptionalConsent === 'Y';
+            if (!consentByNumber.has(no)) consentByNumber.set(no, new Set());
+            consentByNumber.get(no).add(consent);
+            if (consent && !heuktoramMobile(row.log.phoneNumber)) nonMobile.add(no);
+        }
+        const mixed = [...consentByNumber].filter(([, set]) => set.size > 1).map(([no]) => no);
+        return { mixed, nonMobile: [...nonMobile] };
+    }
+
     buildWorksheetData(rows) {
         const collectYear = this.collectYearInput?.value || this.selectedYear;
 
@@ -1580,7 +1631,7 @@ class HeuktoramManager {
         dataRow[4] = this.getCategoryCode(category);
         dataRow[5] = HEUKTORAM_WS_USAGE_LABELS[usageCode] || '일반적인토양검정-0';
         dataRow[6] = this.getBeforeAfter(usageCode);
-        dataRow[7] = row.baseReceptionNumber || String(row.log.receptionNumber || '').replace(/-\d+$/, '') || '';
+        dataRow[7] = this.sampleNumberOf(row);
         dataRow[8] = lotParsed.sido;
         dataRow[9] = lotParsed.sigungu;
         dataRow[10] = lotParsed.eupmyeondong;
@@ -1592,7 +1643,7 @@ class HeuktoramManager {
         dataRow[16] = row.parcel?.note || ''; // 기타주소
         dataRow[17] = areaM2;
         dataRow[18] = result.testDate || '';
-        // [19]~[30] 경작자명·주소·농업e지 조회용, [46] 휴대전화: 개인정보는 시험 업로드 전까지 비운다 (SLS-1-302)
+        // [19]~[30] 경작자명·주소·농업e지 조회용은 비운다 (SLS-1-302). [46] 휴대전화는 아래 동의와 함께
         dataRow[31] = row.crop?.name || row.crop?.code || '';
         dataRow[32] = soiling;
         dataRow[33] = result.clay || '';
@@ -1609,8 +1660,10 @@ class HeuktoramManager {
         dataRow[44] = result.cec || '';
         dataRow[45] = result.NH4N || '';
         dataRow[47] = 'Y'; // 흙토람 제공(필수) — N이면 흙토람이 등록하지 않는다
-        // 접수 입력칸은 후속 티켓이 같은 필드명 heuktoramOptionalConsent('Y'|'N')로 만든다
-        dataRow[48] = row.log.heuktoramOptionalConsent === 'Y' ? 'Y' : 'N';
+        // 선택 동의는 토양 접수 폼 라디오가 쓴다(SLS-1-304). 정확히 'Y'만 동의, 휴대전화는 동의일 때만
+        const optionalConsent = row.log.heuktoramOptionalConsent === 'Y';
+        dataRow[48] = optionalConsent ? 'Y' : 'N';
+        dataRow[46] = optionalConsent ? heuktoramMobile(row.log.phoneNumber) : '';
         dataRow[49] = 'Y'; // 제3자 제공(필수)
         return dataRow;
     }

@@ -287,16 +287,27 @@ describe('흙토람 데이터 행 — 열 이동·개인정보·동의 (SLS-1-30
         expect(cell(s, 0, 6)).toBe('하위필지')
     })
 
-    it('개인정보 열(T 경작자명, U~AB 주소, AC~AE 조회용, AU 휴대전화)은 레코드에 값이 있어도 비어 있다', () => {
-        // 선택 동의가 Y여도 1단계는 비운다 — 채우는 것은 시험 업로드 뒤 후속 티켓
+    it('개인정보 열(T 경작자명, U~AB 주소, AC~AE 조회용)은 동의 Y여도 비어 있다 (SLS-1-304 범위 밖)', () => {
         const s = sheetOf(soilLog({ heuktoramOptionalConsent: 'Y' }))
-        const personal = [...Array.from({ length: idx('AE') - idx('T') + 1 }, (_, i) => idx('T') + i), idx('AU')]
-        expect(personal).toHaveLength(13)
+        const personal = Array.from({ length: idx('AE') - idx('T') + 1 }, (_, i) => idx('T') + i)
+        expect(personal).toHaveLength(12)
         for (const r of [5, 6]) {
             for (const c of personal) expect(cell(s, c, r), `${col(c)}${r}`).toBe('')
         }
         const text = JSON.stringify(Object.entries(s).filter(([a]) => !a.startsWith('!')).map(([, v]) => v.v))
-        for (const v of Object.values(PERSONAL)) expect(text, `${v}가 출력에 샜다`).not.toContain(v)
+        // 전화는 동의 Y라 AU에 숫자만 들어간다. 그 밖의 개인정보는 어디에도 없어야 한다
+        for (const [k, v] of Object.entries(PERSONAL)) {
+            if (k !== 'phoneNumber') expect(text, `${v}가 출력에 샜다`).not.toContain(v)
+        }
+        expect(cell(s, idx('AU'))).toBe('01000000000')
+    })
+
+    it('동의가 Y가 아니면 휴대전화를 포함한 개인정보가 출력 어디에도 없다', () => {
+        for (const v of ['N', undefined]) {
+            const s = sheetOf(soilLog({ heuktoramOptionalConsent: v }))
+            const text = JSON.stringify(Object.entries(s).filter(([a]) => !a.startsWith('!')).map(([, x]) => x.v))
+            for (const p of [...Object.values(PERSONAL), '01000000000']) expect(text, `${p}가 출력에 샜다 (${v})`).not.toContain(p)
+        }
     })
 
     it('AY~BL 데이터 행은 비어 있다 (범례는 3행에만)', () => {
@@ -326,6 +337,132 @@ describe('흙토람 데이터 행 — 열 이동·개인정보·동의 (SLS-1-30
         for (const v of ['N', 'y', ' Y', 'Y ', '', true, 1, 'YES', ['Y'], null, undefined]) {
             expect(cell(sheetOf(soilLog({ heuktoramOptionalConsent: v })), idx('AW')), JSON.stringify(v)).toBe('N')
         }
+    })
+})
+
+describe('흙토람 AU(신청인 휴대전화) — AW=Y이고 010 11자리일 때만 (SLS-1-304)', () => {
+    const cell = (sheet, c, r = 5) => sheet[col(c) + r] ? sheet[col(c) + r].v : ''
+    /** [AW, AU] — 필지·하위필지 두 행이 같은 값인지도 함께 본다 */
+    const awAu = (consent, phoneNumber) => {
+        const s = sheetOf(soilLog({ heuktoramOptionalConsent: consent, phoneNumber }))
+        const rows = [5, 6].map(r => [cell(s, idx('AW'), r), cell(s, idx('AU'), r)])
+        expect(rows[1], '하위필지 행').toEqual(rows[0])
+        return rows[0]
+    }
+
+    it('실물 3~4행 AU 헤더가 신청인 휴대전화다 (열 위치는 fixture가 정한다)', () => {
+        expect(real('AU3') + real('AU4')).toContain('휴대전화')
+    })
+
+    // 정규화 표 — 동의 Y. 하이픈·공백·괄호·점·+82·0082·전각을 걷어내고 010 11자리만 남긴다
+    it.each([
+        ['010-1234-5678', '01012345678', '하이픈'],
+        ['01012345678', '01012345678', '숫자만'],
+        [' 010 1234 5678 ', '01012345678', '공백'],
+        ['010.1234.5678', '01012345678', '점'],
+        ['(010)1234-5678', '01012345678', '괄호'],
+        ['+82 10-1234-5678', '01012345678', '+82'],
+        ['+821012345678', '01012345678', '+82 붙여 씀'],
+        ['+82-010-1234-5678', '01012345678', '+82 뒤 0 유지'],
+        ['+82 (0)10 1234 5678', '01012345678', '+82 (0)'],
+        ['0082-10-1234-5678', '01012345678', '0082'],
+        ['0082 010 1234 5678', '01012345678', '0082 뒤 0 유지'],
+        ['０１０－１２３４－５６７８', '01012345678', '전각'],
+        ['054-672-1234', '', '유선'],
+        ['02-123-4567', '', '서울 유선'],
+        ['010-123-4567', '', '010 10자리'],
+        ['011-123-4567', '', '010 아닌 휴대전화 국번'],
+        ['010-1234-56789', '', '12자리'],
+        ['010-1234-5678, 054-672-1234', '', '번호 둘'],
+        ['82-10-1234-5678', '', '+ 없는 82'],
+        ['+82', '', '+82만'],
+        ['0082', '', '0082만'],
+        [1012345678, '', '숫자형(앞 0 유실)'],
+        ['', '', '빈 번호'],
+        [undefined, '', '번호 없음'],
+        [null, '', 'null'],
+        [{}, '', '객체'],
+    ])('동의 Y · %j → AU %j (%s)', (phone, expected) => {
+        expect(awAu('Y', phone)).toEqual(['Y', expected])
+    })
+
+    // 동의 표 — 휴대전화가 멀쩡해도 정확히 'Y'가 아니면 AW=N, AU 빈칸
+    it.each([
+        ['N'], [undefined], [null], ['y'], [' Y'], ['YES'], [true], [1], [['Y']], [''],
+    ])('동의 %j · 010-1234-5678 → AW N, AU 빈칸', (consent) => {
+        expect(awAu(consent, '010-1234-5678')).toEqual(['N', ''])
+    })
+
+    it('AU는 문자열이라 앞자리 0이 남는다', () => {
+        const s = sheetOf(soilLog({ heuktoramOptionalConsent: 'Y', phoneNumber: '010-1234-5678' }))
+        expect(s[col(idx('AU')) + 5].t).toBe('s')
+    })
+})
+
+describe('흙토람 내보내기 — 선택 동의 점검 (SLS-1-304)', () => {
+    // 같은 접수번호 321을 작물 분할(321, 321-1)로 가진 두 레코드
+    const pair = (a, b, phone = '010-1234-5678') => [
+        soilLog({ id: 'a', receptionNumber: '321', heuktoramOptionalConsent: a, phoneNumber: phone }),
+        soilLog({ id: 'b', receptionNumber: '321-1', heuktoramOptionalConsent: b, phoneNumber: phone }),
+    ]
+    function managerOf(logs) {
+        const m = manager(logs[0])
+        m.sampleLogs = logs
+        m.buildFlatRows()
+        for (const r of m.flatRows) m.testResults[r.key] = { ...RESULT }
+        return m
+    }
+    async function run(m, answer) {
+        const seen = { asked: null, downloaded: false, toasts: [] }
+        const saved = { c: globalThis.confirm, t: window.showToast }
+        globalThis.confirm = (msg) => { seen.asked = msg; return answer }
+        window.showToast = (msg, type) => seen.toasts.push({ msg, type })
+        m.downloadBuffer = () => { seen.downloaded = true }
+        try { await m.exportToHeuktoram() } finally { globalThis.confirm = saved.c; window.showToast = saved.t }
+        return seen
+    }
+
+    it('같은 시료번호 안에서 AW가 갈리면 mixed로 잡는다', () => {
+        const m = managerOf(pair('Y', 'N'))
+        expect(new Set(m.flatRows.map(r => m.sampleNumberOf(r))), '두 레코드가 같은 시료번호로 묶인다').toEqual(new Set(['321']))
+        expect(m.checkOptionalConsent(m.flatRows).mixed).toEqual(['321'])
+        const same = managerOf(pair('Y', 'Y'))
+        expect(same.checkOptionalConsent(same.flatRows).mixed).toEqual([])
+        // 필드 없음과 'N'은 같은 미동의다 — 섞여도 경고하지 않는다
+        const legacy = managerOf(pair(undefined, 'N'))
+        expect(legacy.checkOptionalConsent(legacy.flatRows).mixed).toEqual([])
+    })
+
+    it('AW가 섞였으면 확인을 묻고, 취소하면 다운로드하지 않는다', async () => {
+        const seen = await run(managerOf(pair('Y', 'N')), false)
+        expect(seen.asked).toContain('321')
+        expect(seen.downloaded).toBe(false)
+    })
+
+    it('AW가 섞여도 확인하면 그대로 내보낸다', async () => {
+        const seen = await run(managerOf(pair('Y', 'N')), true)
+        expect(seen.asked).toContain('321')
+        expect(seen.downloaded).toBe(true)
+    })
+
+    it('섞이지 않았으면 묻지 않고 내보낸다', async () => {
+        const seen = await run(managerOf(pair('Y', 'Y')), true)
+        expect(seen.asked).toBe(null)
+        expect(seen.downloaded).toBe(true)
+        expect(seen.toasts.filter(t => t.type === 'warning')).toEqual([])
+    })
+
+    it('동의했지만 휴대전화가 아니어서 비운 시료번호를 내보낸 뒤 알린다', async () => {
+        const m = managerOf(pair('Y', 'Y', '054-672-1234'))
+        expect(m.checkOptionalConsent(m.flatRows).nonMobile).toEqual(['321'])
+        const seen = await run(m, true)
+        expect(seen.downloaded).toBe(true)
+        expect(seen.toasts.find(t => t.type === 'warning')?.msg).toContain('321')
+    })
+
+    it('미동의 행의 유선 번호는 알림 대상이 아니다', () => {
+        const m = managerOf(pair('N', 'N', '054-672-1234'))
+        expect(m.checkOptionalConsent(m.flatRows).nonMobile).toEqual([])
     })
 })
 
@@ -368,9 +505,32 @@ describe('흙토람 내보내기 실행 — 다운로드될 파일을 실물과 
         expect(outWs.AT5.v).toBe(RESULT.NH4N)
     })
 
-    it("선택 동의 'Y' 레코드는 파일에서도 AW=Y다", async () => {
+    it("선택 동의 'Y' 레코드는 파일에서도 AW=Y, AU=휴대전화(문자열)다", async () => {
         const buf = await exportBytes(soilLog({ heuktoramOptionalConsent: 'Y' }))
         const s = XLSX.read(new Uint8Array(buf), { type: 'array' }).Sheets[SHEET]
         expect(['AV5', 'AW5', 'AX5'].map(a => s[a].v)).toEqual(['Y', 'Y', 'Y'])
+        expect([s.AU5.v, s.AU5.t, s.AU6.v]).toEqual(['01000000000', 's', '01000000000'])
+    })
+
+    it('동의 Y 파일과 N 파일은 AW·AU 데이터 셀만 다르다 (시트 구조·검증·병합·스타일 불변)', async () => {
+        const load = async (consent) => {
+            const buf = await exportBytes(soilLog({ heuktoramOptionalConsent: consent }))
+            return { zip: await JSZip.loadAsync(buf), ws: XLSX.read(new Uint8Array(buf), { type: 'array', cellStyles: true }).Sheets[SHEET] }
+        }
+        const [y, n] = [await load('Y'), await load('N')]
+        expect(Object.keys(y.zip.files)).toEqual(Object.keys(n.zip.files))
+        const diff = []
+        for (const a of new Set([...Object.keys(y.ws), ...Object.keys(n.ws)])) {
+            if (a.startsWith('!')) continue
+            if (JSON.stringify([y.ws[a]?.v, y.ws[a]?.t, y.ws[a]?.s]) !== JSON.stringify([n.ws[a]?.v, n.ws[a]?.t, n.ws[a]?.s])) diff.push(a)
+        }
+        expect(diff.sort()).toEqual(['AU5', 'AU6', 'AW5', 'AW6'])
+        for (const k of ['!ref', '!merges', '!cols', '!rows']) expect(JSON.stringify(y.ws[k]), k).toBe(JSON.stringify(n.ws[k]))
+        const strip = (xml) => xml.replace(/<sheetData>.*<\/sheetData>/s, '')
+        const sheetXml = async (z) => z.file('xl/worksheets/sheet1.xml').async('string')
+        expect(strip(await sheetXml(y.zip)), 'sheetData 밖(검증·병합·열)').toBe(strip(await sheetXml(n.zip)))
+        for (const f of ['xl/styles.xml', '[Content_Types].xml', 'xl/workbook.xml']) {
+            expect(await y.zip.file(f).async('string'), f).toBe(await n.zip.file(f).async('string'))
+        }
     })
 })

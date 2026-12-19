@@ -146,3 +146,23 @@ describe('buildSoilLogRecord — 엣지', () => {
         expect(rec.lotAddress).toBe('봉화군 봉화읍 내성리 123')
     })
 })
+
+describe('흙토람 선택 동의 — commonData 전파 (SLS-1-304)', () => {
+    it('신규 등록: 분할 작물 레코드 전부에 같은 동의값이 실린다', () => {
+        const p = parcel()
+        const recs = p.crops.map((crop, cropIndex) => build(p, {
+            receptionNumber: cropIndex ? `5-${cropIndex}` : '5', commonData: { ...commonNew, heuktoramOptionalConsent: 'Y' },
+            groupId: 'g1', index: 0, totalParcels: 1, crop, cropIndex,
+        }))
+        expect(recs.map(r => r.heuktoramOptionalConsent)).toEqual(['Y', 'Y'])
+    })
+
+    it("그룹 수정: 기존 'Y'를 폼의 'N'이 필드 삭제 없이 'N'으로 덮는다 (Firestore merge:true)", () => {
+        const r = build(parcel(), {
+            receptionNumber: '5', commonData: { ...commonGroup, heuktoramOptionalConsent: 'N' }, groupId: 'g1',
+            index: 0, totalParcels: 1, isGroupEdit: true,
+            existingLog: { id: 'old', createdAt: 'C0', heuktoramOptionalConsent: 'Y' },
+        })
+        expect(r).toHaveProperty('heuktoramOptionalConsent', 'N')
+    })
+})

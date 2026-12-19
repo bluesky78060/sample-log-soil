@@ -985,6 +985,22 @@ class SoilSampleManager extends window.BaseSampleManager {
         const yearSelect = document.getElementById('yearSelect');
         if (yearSelect && this.selectedYear) yearSelect.value = this.selectedYear;
         if (this.landClass1Select && prevLandClass1) this.landClass1Select.value = prevLandClass1;
+        this.setHeuktoramConsent('N');
+    }
+
+    /**
+     * 흙토람 선택 동의 라디오(SLS-1-304). 'Y'가 아니면 전부 미동의다(필드 없는 기존 레코드 포함).
+     * form.reset()도 checked 속성으로 미동의에 돌아오지만, 이전 접수자의 값이 넘어가면 안 되므로 명시한다.
+     */
+    setHeuktoramConsent(value) {
+        const id = value === 'Y' ? 'heuktoramConsentY' : 'heuktoramConsentN';
+        const radio = /** @type {HTMLInputElement|null} */ (document.getElementById(id));
+        if (radio) radio.checked = true;
+    }
+
+    /** 폼의 선택 동의 값. 'N'도 명시적으로 쓴다 — Firestore는 merge:true라 필드를 빼면 클라우드의 'Y'가 남는다. */
+    _heuktoramConsentOf(formData) {
+        return formData.get('heuktoramOptionalConsent') === 'Y' ? 'Y' : 'N';
     }
 
     /**
@@ -2116,7 +2132,8 @@ class SoilSampleManager extends window.BaseSampleManager {
             purpose: formData.get('purpose'),
             landClass1: formData.get('landClass1') || LAND_CLASS1_DEFAULT,
             receptionMethod: formData.get('receptionMethod') || '-',
-            note: formData.get('note') || ''
+            note: formData.get('note') || '',
+            heuktoramOptionalConsent: this._heuktoramConsentOf(formData)
         };
     }
 
@@ -2330,6 +2347,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             landClass1: formData.get('landClass1') || existingLog.landClass1 || LAND_CLASS1_DEFAULT,
             receptionMethod: formData.get('receptionMethod') || '-',
             note: formData.get('note') || '',
+            heuktoramOptionalConsent: this._heuktoramConsentOf(formData),
             parcels: validParcels.map(p => ({
                 id: p.id || crypto.randomUUID(),
                 lotAddress: p.lotAddress,
@@ -2524,6 +2542,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (this.dateInput) this.dateInput.value = log.date || '';
         document.getElementById('name').value = log.name || '';
         document.getElementById('phoneNumber').value = log.phoneNumber || '';
+        this.setHeuktoramConsent(log.heuktoramOptionalConsent);
 
         // 주소 필드 처리: 개별 저장 필드 우선 사용
         if (this.addressPostcode) this.addressPostcode.value = log.addressPostcode || '';
@@ -2642,6 +2661,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.editingGroupLogs = groupLogs;
 
         this._populateGroupEditHeaderFields(firstLog);
+        // 그룹 안에서 값이 갈렸으면 미동의로 연다 — 저장 시 그룹 전체에 퍼지므로 동의를 넓히지 않는다
+        this.setHeuktoramConsent(groupLogs.every(l => l.heuktoramOptionalConsent === 'Y') ? 'Y' : 'N');
         this._populateGroupEditParcelCards(groupLogs);
 
         this.updateParcelsData();

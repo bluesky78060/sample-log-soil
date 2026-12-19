@@ -197,22 +197,19 @@ test.describe('흙토람 내보내기 실제 산출물 (SLS-1-214)', () => {
         expect(contentTypes).not.toContain('binary.macroEnabled.main');
     });
 
-    // SLS-1-302: 빌드된 번들에서도 개인정보 열이 비고 동의가 Y·N·Y인지 (fixture에는 이름·전화가 있다)
-    test('9. 개인정보 열(T~AE, AU)에 셀 값이 없고 동의 AV·AW·AX가 Y·N·Y다', () => {
+    // 빌드된 번들에서도 경작자 성명·주소가 채워지고 조회용 AC~AE는 비며 동의가 Y·N·Y인지
+    test('9. 경작자 성명(T)·주소(U~AB)가 채워지고 조회용 AC~AE는 비며 동의 AV·AW·AX가 Y·N·Y다', () => {
         const sheet = XLSX.read(fileBytes, { type: 'buffer' }).Sheets['검정정보일괄입력'];
         const v = (ref) => (sheet[ref] && sheet[ref].v != null ? String(sheet[ref].v) : '');
-        const personal = ['T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AU'];
-        for (const r of [5, 6]) for (const c of personal) expect(v(`${c}${r}`), `${c}${r}`).toBe('');
+        expect(['T5', 'U5', 'V5', 'W5'].map(v), 'k1: 구 address(지번형)도 시도~읍면동으로 나뉜다').toEqual(['홍길동', '경상북도', '봉화군', '봉화읍']);
+        expect(v('T6'), 'k2').toBe('김선택');
+        for (const r of [5, 6]) for (const c of ['AC', 'AD', 'AE']) expect(v(`${c}${r}`), `${c}${r}`).toBe('');
+        // 두 레코드 전화는 유선(054)이라 AU를 비운다
+        expect(['AU5', 'AU6'].map(v)).toEqual(['', '']);
         expect(['AV5', 'AW5', 'AX5'].map(v)).toEqual(['Y', 'N', 'Y']);
         expect(v('A6'), '6행이 k2 레코드가 아니다 — 행 순서가 바뀌었다').toBe('필지');
         expect(v('H6')).toBe('502');
         expect(['AV6', 'AW6', 'AX6'].map(v), '선택 동의 Y 레코드').toEqual(['Y', 'Y', 'Y']);
         expect(v('AF5'), '작물명은 AF').toBe('고추');
-        // fixture 레코드의 이름·전화가 파일 어디에도 없어야 한다
-        const all = Object.keys(sheet).filter(k => !k.startsWith('!')).map(v).join('|');
-        expect(all, '전화번호가 샜다').not.toContain('0541112222');
-        expect(all, '이름이 샜다').not.toContain('홍길동');
-        expect(all, '전화번호가 샜다').not.toContain('0547770502');
-        expect(all, '이름이 샜다').not.toContain('김선택');
     });
 });

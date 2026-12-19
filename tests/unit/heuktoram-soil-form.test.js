@@ -287,27 +287,48 @@ describe('흙토람 데이터 행 — 열 이동·개인정보·동의 (SLS-1-30
         expect(cell(s, 0, 6)).toBe('하위필지')
     })
 
-    it('개인정보 열(T 경작자명, U~AB 주소, AC~AE 조회용)은 동의 Y여도 비어 있다 (SLS-1-304 범위 밖)', () => {
-        const s = sheetOf(soilLog({ heuktoramOptionalConsent: 'Y' }))
-        const personal = Array.from({ length: idx('AE') - idx('T') + 1 }, (_, i) => idx('T') + i)
-        expect(personal).toHaveLength(12)
-        for (const r of [5, 6]) {
-            for (const c of personal) expect(cell(s, c, r), `${col(c)}${r}`).toBe('')
+    it('경작자 성명(T)·주소(U~AB)·전화(AU)가 채워지고 조회용 AC~AE는 비어 있다 — 동의와 무관하다', () => {
+        expect(real('T3')).toBe('경작자명')
+        expect(realCol(3, '경작자 주소')).toBe(idx('U'))
+        for (const consent of ['Y', 'N', undefined]) {
+            const s = sheetOf(soilLog({ heuktoramOptionalConsent: consent, addressRoad: '경상북도 봉화군 봉화읍 내성로 12-3 (내성리)', addressDetail: '101동 202호' }))
+            for (const r of [5, 6]) {
+                expect([idx('T'), ...Array.from({ length: 8 }, (_, i) => idx('U') + i)].map(c => cell(s, c, r)), `${consent} ${r}행`)
+                    .toEqual(['합성농가', '경상북도', '봉화군', '봉화읍', '내성로', '12', '3', '101동 202호', '내성리'])
+                expect(cell(s, idx('AU'), r), `AU ${consent}`).toBe('01000000000')
+                for (const c of [idx('AC'), idx('AD'), idx('AE')]) expect(cell(s, c, r), `${col(c)}${r}`).toBe('')
+            }
         }
-        const text = JSON.stringify(Object.entries(s).filter(([a]) => !a.startsWith('!')).map(([, v]) => v.v))
-        // 전화는 동의 Y라 AU에 숫자만 들어간다. 그 밖의 개인정보는 어디에도 없어야 한다
-        for (const [k, v] of Object.entries(PERSONAL)) {
-            if (k !== 'phoneNumber') expect(text, `${v}가 출력에 샜다`).not.toContain(v)
-        }
-        expect(cell(s, idx('AU'))).toBe('01000000000')
     })
 
-    it('동의가 Y가 아니면 휴대전화를 포함한 개인정보가 출력 어디에도 없다', () => {
-        for (const v of ['N', undefined]) {
-            const s = sheetOf(soilLog({ heuktoramOptionalConsent: v }))
-            const text = JSON.stringify(Object.entries(s).filter(([a]) => !a.startsWith('!')).map(([, x]) => x.v))
-            for (const p of [...Object.values(PERSONAL), '01000000000']) expect(text, `${p}가 출력에 샜다 (${v})`).not.toContain(p)
-        }
+    it('생년월일·법인번호·경영체번호는 출력 어디에도 없다 (이번 범위 밖)', () => {
+        const s = sheetOf(soilLog({ heuktoramOptionalConsent: 'Y' }))
+        const text = JSON.stringify(Object.entries(s).filter(([a]) => !a.startsWith('!')).map(([, v]) => v.v))
+        for (const k of ['birthDate', 'corpNumber', 'businessRegNo']) expect(text, k).not.toContain(PERSONAL[k])
+    })
+
+    it('경작자 정보가 없는 레코드는 T·U~AB·AU가 빈칸이다', () => {
+        const s = sheetOf(soilLog({ name: '', addressRoad: '', address: '', addressDetail: '', phoneNumber: '' }))
+        for (const c of [idx('T'), ...Array.from({ length: 8 }, (_, i) => idx('U') + i), idx('AU')]) expect(cell(s, c), col(c)).toBe('')
+    })
+
+    // 경작자 주소 분해 표 — [addressRoad, address(구 필드), addressDetail] → U~AB 8칸
+    it.each([
+        ['전북특별자치도 완주군 이서면 농생명로 166', '', '', ['전북특별자치도', '완주군', '이서면', '농생명로', '166', '', '', '']],
+        ['경북 봉화군 봉화읍 중앙로12번길 5-1 (내성리)', '', '2층', ['경상북도', '봉화군', '봉화읍', '중앙로12번길', '5', '1', '2층', '내성리']],
+        ['서울특별시 강남구 테헤란로 152', '', '', ['서울특별시', '강남구', '', '테헤란로', '152', '', '', '']],
+        ['', '(36202) 경상북도 안동시 풍천면 도청대로 455', '', ['경상북도', '안동시', '풍천면', '도청대로', '455', '', '', '']],
+        ['경상북도 봉화군 봉화읍 내성로 12 별관', '', '', ['경상북도', '봉화군', '봉화읍', '내성로 12 별관', '', '', '', '']],
+        ['-', '', '', ['', '', '', '', '', '', '', '']],
+        ['', '', '  ', ['', '', '', '', '', '', '', '']],
+    ])('경작자 주소 %j / %j / %j → U~AB', (addressRoad, address, addressDetail, expected) => {
+        const s = sheetOf(soilLog({ addressRoad, address, addressDetail }))
+        expect(Array.from({ length: 8 }, (_, i) => cell(s, idx('U') + i))).toEqual(expected)
+    })
+
+    it('경작자 성명 앞뒤 공백은 지우고, 숫자·객체 같은 잘못된 값은 빈칸으로 둔다', () => {
+        expect(cell(sheetOf(soilLog({ name: '  홍길동 ' })), idx('T'))).toBe('홍길동')
+        for (const v of [123, null, undefined, {}]) expect(cell(sheetOf(soilLog({ name: v })), idx('T')), JSON.stringify(v)).toBe('')
     })
 
     it('AY~BL 데이터 행은 비어 있다 (범례는 3행에만)', () => {
@@ -340,7 +361,7 @@ describe('흙토람 데이터 행 — 열 이동·개인정보·동의 (SLS-1-30
     })
 })
 
-describe('흙토람 AU(신청인 휴대전화) — AW=Y이고 010 11자리일 때만 (SLS-1-304)', () => {
+describe('흙토람 AU(신청인 휴대전화) — 010 11자리일 때만, 동의와 무관', () => {
     const cell = (sheet, c, r = 5) => sheet[col(c) + r] ? sheet[col(c) + r].v : ''
     /** [AW, AU] — 필지·하위필지 두 행이 같은 값인지도 함께 본다 */
     const awAu = (consent, phoneNumber) => {
@@ -386,11 +407,11 @@ describe('흙토람 AU(신청인 휴대전화) — AW=Y이고 010 11자리일 �
         expect(awAu('Y', phone)).toEqual(['Y', expected])
     })
 
-    // 동의 표 — 휴대전화가 멀쩡해도 정확히 'Y'가 아니면 AW=N, AU 빈칸
+    // 동의 표 — AW는 정확히 'Y'만 Y, AU는 동의와 무관하게 채워진다 (소유자 결정)
     it.each([
         ['N'], [undefined], [null], ['y'], [' Y'], ['YES'], [true], [1], [['Y']], [''],
-    ])('동의 %j · 010-1234-5678 → AW N, AU 빈칸', (consent) => {
-        expect(awAu(consent, '010-1234-5678')).toEqual(['N', ''])
+    ])('동의 %j · 010-1234-5678 → AW N, AU 01012345678', (consent) => {
+        expect(awAu(consent, '010-1234-5678')).toEqual(['N', '01012345678'])
     })
 
     it('AU는 문자열이라 앞자리 0이 남는다', () => {
@@ -452,7 +473,7 @@ describe('흙토람 내보내기 — 선택 동의 점검 (SLS-1-304)', () => {
         expect(seen.toasts.filter(t => t.type === 'warning')).toEqual([])
     })
 
-    it('동의했지만 휴대전화가 아니어서 비운 시료번호를 내보낸 뒤 알린다', async () => {
+    it('휴대전화가 아니어서 AU를 비운 시료번호를 내보낸 뒤 알린다', async () => {
         const m = managerOf(pair('Y', 'Y', '054-672-1234'))
         expect(m.checkOptionalConsent(m.flatRows).nonMobile).toEqual(['321'])
         const seen = await run(m, true)
@@ -460,8 +481,13 @@ describe('흙토람 내보내기 — 선택 동의 점검 (SLS-1-304)', () => {
         expect(seen.toasts.find(t => t.type === 'warning')?.msg).toContain('321')
     })
 
-    it('미동의 행의 유선 번호는 알림 대상이 아니다', () => {
+    it('미동의 행도 유선 번호면 알림 대상이다 — AU가 동의와 무관하게 채워지므로', () => {
         const m = managerOf(pair('N', 'N', '054-672-1234'))
+        expect(m.checkOptionalConsent(m.flatRows).nonMobile).toEqual(['321'])
+    })
+
+    it('전화번호가 비어 있으면 알림 대상이 아니다', () => {
+        const m = managerOf(pair('Y', 'Y', ''))
         expect(m.checkOptionalConsent(m.flatRows).nonMobile).toEqual([])
     })
 })
@@ -498,8 +524,9 @@ describe('흙토람 내보내기 실행 — 다운로드될 파일을 실물과 
         expect(await out.file('[Content_Types].xml').async('string')).not.toContain('binary.macroEnabled.main')
     })
 
-    it('데이터 행: 개인정보 열은 비고, 동의는 Y·N·Y다', () => {
-        for (const a of ['T5', 'U5', 'AB5', 'AC5', 'AD5', 'AE5', 'AU5']) expect(outWs[a]?.v ?? '', a).toBe('')
+    it('데이터 행: 경작자 성명·주소·전화가 채워지고 조회용 AC~AE는 비며, 동의는 Y·N·Y다', () => {
+        expect(['T5', 'V5', 'X5', 'Y5', 'AA5', 'AU5'].map(a => outWs[a]?.v ?? '')).toEqual(['합성농가', '가상시 가상구', '가상로', '1', '101호', '01000000000'])
+        for (const a of ['AC5', 'AD5', 'AE5']) expect(outWs[a]?.v ?? '', a).toBe('')
         expect(['AV5', 'AW5', 'AX5'].map(a => outWs[a].v)).toEqual(['Y', 'N', 'Y'])
         expect(outWs.AF5.v).toBe('벼')
         expect(outWs.AT5.v).toBe(RESULT.NH4N)
@@ -512,7 +539,7 @@ describe('흙토람 내보내기 실행 — 다운로드될 파일을 실물과 
         expect([s.AU5.v, s.AU5.t, s.AU6.v]).toEqual(['01000000000', 's', '01000000000'])
     })
 
-    it('동의 Y 파일과 N 파일은 AW·AU 데이터 셀만 다르다 (시트 구조·검증·병합·스타일 불변)', async () => {
+    it('동의 Y 파일과 N 파일은 AW 데이터 셀만 다르다 (시트 구조·검증·병합·스타일 불변)', async () => {
         const load = async (consent) => {
             const buf = await exportBytes(soilLog({ heuktoramOptionalConsent: consent }))
             return { zip: await JSZip.loadAsync(buf), ws: XLSX.read(new Uint8Array(buf), { type: 'array', cellStyles: true }).Sheets[SHEET] }
@@ -524,7 +551,7 @@ describe('흙토람 내보내기 실행 — 다운로드될 파일을 실물과 
             if (a.startsWith('!')) continue
             if (JSON.stringify([y.ws[a]?.v, y.ws[a]?.t, y.ws[a]?.s]) !== JSON.stringify([n.ws[a]?.v, n.ws[a]?.t, n.ws[a]?.s])) diff.push(a)
         }
-        expect(diff.sort()).toEqual(['AU5', 'AU6', 'AW5', 'AW6'])
+        expect(diff.sort()).toEqual(['AW5', 'AW6'])
         for (const k of ['!ref', '!merges', '!cols', '!rows']) expect(JSON.stringify(y.ws[k]), k).toBe(JSON.stringify(n.ws[k]))
         const strip = (xml) => xml.replace(/<sheetData>.*<\/sheetData>/s, '')
         const sheetXml = async (z) => z.file('xl/worksheets/sheet1.xml').async('string')

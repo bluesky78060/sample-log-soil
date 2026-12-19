@@ -164,6 +164,11 @@ const GONGIK_WS_HEADER3 = {
     36: '양이온치환용량', 37: '암모니아태질소'
 };
 
+/** 전화번호 입력이 있는지(값 검증 아님) */
+function hasPhone(value) {
+    return (typeof value === 'string' && value.trim() !== '') || typeof value === 'number';
+}
+
 /**
  * 흙토람 AU(신청인 휴대전화) 값. 010으로 시작하는 11자리만, 아니면 '' (SLS-1-304).
  * 정규화(하이픈·공백·+82·0082·전각)는 sample-log-electron의 farmer-id.js normalizePhone과 같은 규칙이다.
@@ -178,6 +183,28 @@ function heuktoramMobile(value) {
     else return /^010\d{8}$/.test(digits) ? digits : '';
     if (!digits.startsWith('0')) digits = `0${digits}`;
     return /^010\d{8}$/.test(digits) ? digits : '';
+}
+
+/**
+ * 경작자 주소 → 흙토람 U~AB 8칸 [시도, 시군구, 읍면동, 도로명, 본번, 부번, 동/층/호, (법정동, 공동주택명)].
+ * 시도~읍면동은 parseAddressParts, 나머지는 끝의 괄호(→AB)와 끝의 숫자(→본번-부번)를 떼어 낸다.
+ * ⚠️ 모양이 맞지 않으면 남은 문자열을 통째로 도로명(X)에 둔다 — 쪼개다 잃느니 한 칸에 두는 쪽이 낫다.
+ * 구 주소(우편번호 접두 `(12345) …`만 있는 address)도 addressRoad가 비었을 때 받는다.
+ * 재보지 않은 것: 흙토람이 이 8칸을 서버에서 어떻게 검증하는지(실물 업로드는 확인하지 못했다).
+ */
+function heuktoramFarmerAddress(road, detail) {
+    const out = ['', '', '', '', '', '', '', ''];
+    const text = typeof road === 'string' ? road.normalize('NFKC').trim() : '';
+    if (typeof detail === 'string') out[6] = detail.trim();
+    if (!text || text === '-') return out;
+    const p = window.parseAddressParts ? window.parseAddressParts(text) : { sido: '', sigungu: '', eupmyeondong: '', rest: text };
+    out[0] = p.sido; out[1] = p.sigungu; out[2] = p.eupmyeondong;
+    let rest = p.rest;
+    const ref = rest.match(/\s*\(([^)]*)\)\s*$/);
+    if (ref) { out[7] = ref[1].trim(); rest = rest.slice(0, ref.index); }
+    const num = rest.match(/^(.*\S)\s+(\d+)(?:-(\d+))?$/);
+    if (num) { out[3] = num[1]; out[4] = num[2]; out[5] = num[3] || ''; } else out[3] = rest.trim();
+    return out;
 }
 
 /**
@@ -1554,7 +1581,7 @@ class HeuktoramManager {
     /**
      * 내보내기 전 선택 동의 점검 (SLS-1-304).
      * mixed: 같은 시료번호 안에서 AW가 갈린 번호 — 단건 수정이 그룹 중 한 건만 바꾸면 생긴다. 어느 쪽이 맞는지 몰라 고치지 않는다.
-     * nonMobile: 동의했지만 010 11자리가 아니어서 AU를 비운 번호.
+     * nonMobile: 전화번호가 있지만 010 11자리가 아니어서 AU를 비운 번호.
      */
     checkOptionalConsent(rows) {
         const consentByNumber = new Map();
@@ -1564,7 +1591,7 @@ class HeuktoramManager {
             const consent = row.log.heuktoramOptionalConsent === 'Y';
             if (!consentByNumber.has(no)) consentByNumber.set(no, new Set());
             consentByNumber.get(no).add(consent);
-            if (consent && !heuktoramMobile(row.log.phoneNumber)) nonMobile.add(no);
+            if (hasPhone(row.log.phoneNumber) && !heuktoramMobile(row.log.phoneNumber)) nonMobile.add(no);
         }
         const mixed = [...consentByNumber].filter(([, set]) => set.size > 1).map(([no]) => no);
         return { mixed, nonMobile: [...nonMobile] };
@@ -1643,7 +1670,10 @@ class HeuktoramManager {
         dataRow[16] = row.parcel?.note || ''; // 기타주소
         dataRow[17] = areaM2;
         dataRow[18] = result.testDate || '';
-        // [19]~[30] 경작자명·주소·농업e지 조회용은 비운다 (SLS-1-302). [46] 휴대전화는 아래 동의와 함께
+        // 경작자 성명(T)·주소(U~AB)는 접수 레코드에서 채운다. 생년월일·법인번호(AC~AE)는 이번 범위 밖이라 비운다.
+        dataRow[19] = typeof row.log.name === 'string' ? row.log.name.trim() : '';
+        heuktoramFarmerAddress(row.log.addressRoad || row.log.address, row.log.addressDetail)
+            .forEach((v, k) => { dataRow[20 + k] = v; });
         dataRow[31] = row.crop?.name || row.crop?.code || '';
         dataRow[32] = soiling;
         dataRow[33] = result.clay || '';
@@ -1660,10 +1690,10 @@ class HeuktoramManager {
         dataRow[44] = result.cec || '';
         dataRow[45] = result.NH4N || '';
         dataRow[47] = 'Y'; // 흙토람 제공(필수) — N이면 흙토람이 등록하지 않는다
-        // 선택 동의는 토양 접수 폼 라디오가 쓴다(SLS-1-304). 정확히 'Y'만 동의, 휴대전화는 동의일 때만
-        const optionalConsent = row.log.heuktoramOptionalConsent === 'Y';
-        dataRow[48] = optionalConsent ? 'Y' : 'N';
-        dataRow[46] = optionalConsent ? heuktoramMobile(row.log.phoneNumber) : '';
+        // 선택 동의는 토양 접수 폼 라디오가 쓴다(SLS-1-304). 정확히 'Y'만 동의.
+        // 휴대전화(AU)는 동의와 무관하게 채운다 — 소유자 결정(미동의 행에도 개인정보가 나가는 점은 미해결).
+        dataRow[48] = row.log.heuktoramOptionalConsent === 'Y' ? 'Y' : 'N';
+        dataRow[46] = heuktoramMobile(row.log.phoneNumber);
         dataRow[49] = 'Y'; // 제3자 제공(필수)
         return dataRow;
     }

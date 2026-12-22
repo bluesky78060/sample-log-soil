@@ -46,6 +46,9 @@
             this.logs = [];
             this.results = {};
             this.rows = [];
+            // 체크 상태는 DOM이 아니라 여기 둔다 — 결과 가져오기 저장이 render()로 체크박스를 새로 만들면
+            // 선택이 사라지고, 내보내기가 「체크 없음 = 전체」로 읽어 제외했던 행까지 나간다 (SLS-1-309)
+            this.selectedKeys = new Set();
             this.focusedCell = null;
         }
 
@@ -207,6 +210,7 @@
             this.rows.forEach((row, ri) => frag.appendChild(this.createRow(row, ri)));
             this.tableBody.innerHTML = '';
             this.tableBody.appendChild(frag);
+            this.syncSelectAll();
             this.validateAll();
         }
 
@@ -220,6 +224,12 @@
             cb.type = 'checkbox';
             cb.className = 'row-checkbox';
             cb.dataset.id = row.key;
+            cb.checked = this.selectedKeys.has(row.key);
+            cb.addEventListener('change', () => {
+                if (cb.checked) this.selectedKeys.add(row.key);
+                else this.selectedKeys.delete(row.key);
+                this.syncSelectAll();
+            });
             tdCheck.appendChild(cb);
             tr.appendChild(tdCheck);
 
@@ -485,10 +495,17 @@
 
         // ===== 일괄 적용 =====
 
+        /** 현재 행 중 선택된 키 (화면 순서). 사라진 행의 키는 내보내지 않는다. */
         selectedRowKeys() {
-            return Array.from(document.querySelectorAll('.row-checkbox:checked'))
-                .map(cb => cb.dataset.id)
-                .filter(Boolean);
+            return this.rows.filter(r => this.selectedKeys.has(r.key)).map(r => r.key);
+        }
+
+        syncSelectAll() {
+            const all = /** @type {HTMLInputElement|null} */ (document.getElementById('selectAll'));
+            if (!all) return;
+            const n = this.selectedRowKeys().length;
+            all.checked = n > 0 && n === this.rows.length;
+            all.indeterminate = n > 0 && n < this.rows.length;
         }
 
         /** 검사일자 일괄 적용. 비해당 개념이 없는 메타 필드라 필터가 필요 없다. */
@@ -587,22 +604,26 @@
         async exportToHeuktoram() {
             const E = window.CompostHeuktoramExport;
             if (!E) { window.showToast?.('내보내기 모듈을 불러오지 못했습니다.', 'error'); return; }
-            if (this.rows.length === 0) {
+            // 토양 흙토람 내보내기와 같은 규칙: 체크한 행만, 체크가 없으면 전체 (SLS-1-309)
+            const checked = new Set(this.selectedRowKeys());
+            const targetRows = checked.size > 0
+                ? this.rows.filter(r => checked.has(r.key))
+                : this.rows;
+            if (targetRows.length === 0) {
                 window.showToast?.('내보낼 자료가 없습니다.', 'warning');
                 return;
             }
-            // 양식 안내문의 권장 상한. 막지 않고 알린다 — 나눠 넣을지는 사용자가 정한다.
-            if (this.rows.length > E.RECOMMENDED_MAX) {
-                window.showToast?.(
-                    `${this.rows.length}건입니다. 흙토람은 1회 ${E.RECOMMENDED_MAX}건 이하를 권장합니다 — 나눠서 올리시면 안정적입니다.`,
-                    'warning'
-                );
+            // 양식 안내문의 권장 상한. 토양처럼 확인을 받는다 — 나눠 넣을지는 사용자가 정한다.
+            if (targetRows.length > E.RECOMMENDED_MAX) {
+                if (!confirm(`${targetRows.length}건을 내보냅니다. 흙토람은 ${E.RECOMMENDED_MAX}건 이하를 권장합니다. 계속하시겠습니까?`)) {
+                    return;
+                }
             }
             // 코드리뷰 MAJOR-2: 양식 안내문상 **가축분퇴비는 면적 필수**다.
             //   공란으로 300건을 올린 뒤 거부당하면 어느 행인지 찾는 비용이 크다.
             //   막지는 않고(액비는 면적 불필요) 접수번호를 짚어 알린다.
             const F = window.CompostFields;
-            const missingArea = this.rows.filter(r =>
+            const missingArea = targetRows.filter(r =>
                 (r.log.sampleType || '가축분퇴비') === '가축분퇴비' &&
                 F.getAreaInSqm(r.log.farmArea, r.log.farmAreaUnit) <= 0
             );
@@ -618,9 +639,9 @@
             try {
                 const today = new Date().toISOString().slice(0, 10);
                 // exportFile이 Q·W열 드롭다운까지 주입한다 (JSZip 필요)
-                await E.exportFile(this.rows, this.results,
+                await E.exportFile(targetRows, this.results,
                     `흙토람_성분검사결과_${this.year}_${today}.xlsx`);
-                window.showToast?.(`${this.rows.length}건을 내보냈습니다.`, 'success');
+                window.showToast?.(`${targetRows.length}건을 내보냈습니다.`, 'success');
             } catch (e) {
                 (window.logger?.error || console.error)('흙토람 내보내기 실패:', e);
                 window.showToast?.('내보내기에 실패했습니다. 잠시 후 다시 시도해 주세요.', 'error');
@@ -636,7 +657,13 @@
             });
 
             document.getElementById('selectAll')?.addEventListener('change', (e) => {
-                document.querySelectorAll('.row-checkbox').forEach(cb => { cb.checked = e.target.checked; });
+                const on = e.target.checked;
+                for (const r of this.rows) {
+                    if (on) this.selectedKeys.add(r.key);
+                    else this.selectedKeys.delete(r.key);
+                }
+                document.querySelectorAll('.row-checkbox').forEach(cb => { cb.checked = on; });
+                this.syncSelectAll();
             });
 
             document.addEventListener('paste', (e) => this.handlePaste(e));

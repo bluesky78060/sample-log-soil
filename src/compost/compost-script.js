@@ -554,6 +554,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                     fertilizerLawApplies: formData.get('fertilizerLawApplies'),
                     sampleCount: formData.get('sampleCount') || '1',
                     rawMaterials: formData.get('rawMaterials'),
+                    heuktoramOptionalConsent: this._heuktoramConsentOf(formData),
                     updatedAt: new Date().toISOString()
                 });
 
@@ -604,6 +605,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                 fertilizerLawApplies: formData.get('fertilizerLawApplies'),
                 sampleCount: formData.get('sampleCount') || '1',
                 rawMaterials: formData.get('rawMaterials'),
+                heuktoramOptionalConsent: this._heuktoramConsentOf(formData),
                 isComplete: false,
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString()
@@ -679,6 +681,22 @@ class CompostSampleManager extends window.BaseSampleManager {
         document.getElementById('isFarm').value = log.isFarm || '';
         document.getElementById('fertilizerLawApplies').value = log.fertilizerLawApplies || '';
         document.getElementById('purpose').value = log.purpose || '';
+        this.setHeuktoramConsent(log.heuktoramOptionalConsent);
+    }
+
+    /** 흙토람 선택 동의 라디오 (SLS-1-309). 'Y'가 아니면 전부 미동의다(필드 없는 기존 레코드 포함). */
+    setHeuktoramConsent(value) {
+        const id = value === 'Y' ? 'heuktoramConsentY' : 'heuktoramConsentN';
+        const radio = /** @type {HTMLInputElement|null} */ (document.getElementById(id));
+        if (radio) radio.checked = true;
+    }
+
+    /**
+     * 폼의 선택 동의 값. 'N'도 명시적으로 쓴다 — Firestore는 merge:true라 필드를 빼면 클라우드의 'Y'가 남는다.
+     * Base의 collectCommonFormData에 넣지 않는 것은 토양과 공유하는 함수이기 때문이다.
+     */
+    _heuktoramConsentOf(formData) {
+        return formData.get('heuktoramOptionalConsent') === 'Y' ? 'Y' : 'N';
     }
 
     // ========================================
@@ -704,6 +722,9 @@ class CompostSampleManager extends window.BaseSampleManager {
         }
         if (this.birthDateInput) this.birthDateInput.value = '';
         if (this.corpNumberInput) this.corpNumberInput.value = '';
+
+        // form.reset()도 checked 속성으로 미동의로 돌아오지만, 이전 접수자의 동의가 넘어가면 안 되므로 명시한다
+        this.setHeuktoramConsent('N');
 
         // 시료종류 초기화 (첫 번째 라디오 선택)
         const sampleTypeRadios = document.querySelectorAll('input[name="sampleType"]');
@@ -2140,10 +2161,21 @@ class CompostSampleManager extends window.BaseSampleManager {
     // JSON 저장/불러오기
     // ========================================
 
+    /**
+     * JSON 불러오기 레코드의 선택 동의를 'Y'|'N'으로 명시한다 (SLS-1-309).
+     * 'Y'는 남긴다 — 백업 복원에서 접수 때 받은 동의를 지우면 안 된다. 그 밖의 값·누락은 'N'.
+     */
+    _withExplicitHeuktoramConsent(logs) {
+        if (!Array.isArray(logs)) return logs;
+        return logs.map(log => (log && typeof log === 'object')
+            ? { ...log, heuktoramOptionalConsent: log.heuktoramOptionalConsent === 'Y' ? 'Y' : 'N' }
+            : log);
+    }
+
     setupJSONHandlers() {
         const jsonHandlerOptions = {
             getData: () => this.sampleLogs,
-            setData: (data) => { this.sampleLogs = data; },
+            setData: (data) => { this.sampleLogs = this._withExplicitHeuktoramConsent(data); },
             saveData: () => this.saveLogs(),
             renderData: () => this.filterAndRenderLogs(),
             showToast: window.showToast
@@ -2387,6 +2419,8 @@ class CompostSampleManager extends window.BaseSampleManager {
                     purpose,
                     receptionMethod,
                     note,
+                    // 가져오기에는 동의 칸이 없다 — 동의를 받았다는 근거가 없으므로 미동의 (SLS-1-309)
+                    heuktoramOptionalConsent: 'N',
                     isComplete: false,
                     createdAt: common.now,
                     updatedAt: common.now

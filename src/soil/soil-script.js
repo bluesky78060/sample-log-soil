@@ -1847,10 +1847,7 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         if (cropName && cropArea) {
             if (parcel.crops.length === 0) {
-                // 비웠다 다시 쓴 첫 작물은 같은 작물이다 — 비울 때 맡겨 둔 레코드 id를 되돌린다 (SLS-1-312 후속)
-                const origLogId = parcel.clearedOrigLogId;
-                delete parcel.clearedOrigLogId;
-                parcel.crops.push({ name: cropName, area: cropArea, code: '', unit: unit, ...(origLogId ? { origLogId } : {}) });
+                parcel.crops.push({ name: cropName, area: cropArea, code: '', unit: unit });
             } else {
                 parcel.crops[0].name = cropName;
                 parcel.crops[0].area = cropArea;
@@ -1858,7 +1855,6 @@ class SoilSampleManager extends window.BaseSampleManager {
             }
         } else {
             if (parcel.crops.length === 1 && (!parcel.crops[0].name || !parcel.crops[0].area)) {
-                if (parcel.crops[0].origLogId) parcel.clearedOrigLogId = parcel.crops[0].origLogId;
                 parcel.crops = [];
             }
         }
@@ -2272,7 +2268,6 @@ class SoilSampleManager extends window.BaseSampleManager {
         } else {
             const parcel = this.parcels.find(p => p.id === this.currentParcelIdForCrop);
             parcel.crops = validCrops;
-            delete parcel.clearedOrigLogId; // 맡겨 둔 id는 칸을 다시 쓸 때만 돌아온다 — 모달이 목록을 바꾸면 끝
             this._syncFirstCropInputs(parcel);
             this.updateCropsAreaDisplay(this.currentParcelIdForCrop);
             this.updateParcelSummary(this.currentParcelIdForCrop);
@@ -2359,7 +2354,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 validCrops.forEach((crop, cropIndex) => {
                     const baseNum = isFillNumber ? `F${num}` : String(num);
                     const receptionNumber = cropIndex === 0 ? baseNum : `${baseNum}-${cropIndex}`;
-                    const existingLog = pickExisting(parcel, crop);
+                    const existingLog = pickExisting(parcel, crop, cropIndex === 0);
                     logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
                         receptionNumber, commonData, groupId, index,
                         totalParcels: validParcels.length,
@@ -2370,7 +2365,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 });
             } else {
                 const receptionNumber = isFillNumber ? `F${num}` : String(num);
-                const existingLog = pickExisting(parcel, validCrops[0]);
+                const existingLog = pickExisting(parcel, validCrops[0], true);
                 logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
                     receptionNumber, commonData, groupId, index,
                     totalParcels: validParcels.length,
@@ -2388,9 +2383,12 @@ class SoilSampleManager extends window.BaseSampleManager {
      * 작물로 나뉜 지번은 작물이 들고 온 `origLogId`로 고른다 (SLS-1-312 후속) — 작물 자리로 짝지으면
      * 첫·가운데 작물을 지울 때 뒤 작물이 앞 작물의 id·검정결과(행 키 = id)를 물려받는다.
      * 그다음 다른 작물이 들고 있지 않은 같은 이름 작물의 레코드(지웠다 다시 넣음).
-     * 새 작물·새 필지는 새 id를 받는다 — 작물이 하나 남았다고 남은 옛 레코드를 주면 새 작물이
-     * 옛 작물의 결과를 물려받는다. 작물이 없는 지번만 필지의 남은 레코드를 잇는다(물려받을 작물 결과가 없다).
-     * 첫 작물 칸을 비웠다 다시 쓰는 경로는 updateFirstCrop이 id를 지킨다.
+     * 새 작물·새 필지는 새 id를 받는다 — 나뉜 레코드는 작물 하나의 것이라, 작물이 하나 남았다고 주면
+     * 새 작물이 옛 작물의 결과를 물려받는다. 예외는 지번 단위 레코드 둘:
+     *   - 나뉘지 않았던 레코드는 지번의 것이다 — 표시 없는 **첫 자리** 작물만 잇는다. 둘째 이후까지 주면
+     *     한 카드에 합쳐진 옛 단건 레코드 둘 중 지운 쪽의 신원을 새 작물이 받는다.
+     *     작물 칸이 비면 자리표시 작물의 표시가 빠지므로 표시만으로는 완료·하위 지번 결과를 잃는다.
+     *   - 작물이 하나도 없는 지번은 남은 레코드를 잇는다.
      * 카드로 연 수정이 아니면(origLogIds도 없음) 예전처럼 순서대로 짝짓는다. 판단을 남은 카드로만
      * 하면 기존 카드를 모두 지우고 새 카드만 남긴 저장이 순서 짝짓기로 떨어진다.
      */
@@ -2413,13 +2411,15 @@ class SoilSampleManager extends window.BaseSampleManager {
         });
         const used = new Set();
         const nameOf = (l) => String(l.parcels?.[0]?.crops?.[0]?.name || l.cropsDisplay || '').trim();
-        return (parcel, crop) => {
+        // 작물 번호·분할 수 어느 쪽이든 나뉜 흔적이 있으면 나뉜 레코드다 (옛 자료의 0·null·'' 번호)
+        const unsplit = (l) => !(Number(l.cropIndex) >= 1) && !(Number(l.cropSplitCount) > 1);
+        return (parcel, crop, firstSlot) => {
             const own = ownIds(parcel).filter(x => !used.has(x));
             const spare = own.filter(x => !reserved.has(x));
             const name = String((crop && crop.name) || '').trim();
             const id = own.find(x => x === carried(crop))
                 || spare.find(x => name && nameOf(byId.get(x)) === name)
-                || (crop ? undefined : spare[0]);
+                || (!crop ? spare[0] : firstSlot ? spare.find(x => unsplit(byId.get(x))) : undefined);
             if (id === undefined) return undefined;
             used.add(id);
             return byId.get(id);

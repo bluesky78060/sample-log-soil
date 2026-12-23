@@ -192,27 +192,119 @@ test.describe('그룹 수정 — 작물 레코드가 원래 작물을 따라간�
         expect(got).toEqual([{ id: 'a', mailDate: '2026-04-01', done: true }, { id: 'b', mailDate: '2026-04-02', done: false }]);
     });
 
-    test('첫 작물 칸을 비운 뒤 모달로 바꾼 작물 목록에는 맡겨 둔 id가 남지 않는다', async ({ page }) => {
+    test('나뉘지 않았던 레코드는 작물을 통째로 바꿔도 그 지번의 레코드를 잇는다', async ({ page }) => {
         const seed = splitSeed().slice(0, 2).map((l, i) => Object.assign(l, {
             receptionNumber: String(5 + i), parcelIndex: i + 1, totalParcels: 2, cropIndex: undefined, cropSplitCount: undefined }));
         seed[0].parcels[0].crops[0].area = '';
         seed[0].area = '';
         await openSoil(page, seed);
         await openGroupEdit(page, 2);
-        await page.locator('.crop-direct-input').first().fill(''); // 면적도 비어 있어 작물이 빈다 → id를 맡긴다
+        await page.locator('.crop-direct-input').first().fill(''); // 면적도 비어 있어 작물이 빈다
+        await openCropModal(page);
+        await renameRow(page, 0, '무');
+        await page.locator('#area-input-0').fill('60');
+        await page.click('#confirmCropAreaBtn');
+        await saveAndWait(page, 2);
+        expect(await byCrop(page)).toEqual({ 무: ORIG.고추, 배추: ORIG.배추 });
+    });
+
+    test('나뉘었던 지번이 작물 하나로 줄어도 새로 넣은 작물은 옛 레코드를 잇지 않는다', async ({ page }) => {
+        await openSoil(page, splitSeed());
+        await openGroupEdit(page);
+        await openCropModal(page);
+        await page.locator('.btn-remove-row[data-index="2"]').click();
+        await page.locator('.btn-remove-row[data-index="1"]').click();
+        await renameRow(page, 0, '');                               // 남은 고추 줄을 지우고 새로 쓴다
+        await page.click('#addCropAreaBtn');
+        await renameRow(page, 1, '감자');
+        await page.locator('#area-input-1').fill('40');
+        await page.locator('.btn-remove-row[data-index="0"]').click();
+        await page.click('#confirmCropAreaBtn');
+        await saveAndWait(page, 1);
+        const got = await byCrop(page);
+        expect(['a', 'b', 'c']).not.toContain(got.감자.id);
+    });
+
+    /** 첫 지번 a는 본필지 작물 없이 하위 지번에만 작물, 둘째 지번 b는 배추 (서로 다른 시료, 분할 없음) */
+    function noMainCropSeed() {
+        const seed = splitSeed().slice(0, 2).map((l, i) => Object.assign(l, {
+            receptionNumber: String(5 + i), parcelIndex: i + 1, totalParcels: 2, cropIndex: undefined, cropSplitCount: undefined }));
+        Object.assign(seed[0], { cropsDisplay: '-', area: '', isComplete: true });
+        seed[0].parcels[0].crops = [];
+        seed[0].parcels[0].subLots = [{ lotAddress: '내성리 5-1', crops: [{ name: '상추', area: '30', unit: 'm2' }] }];
+        return seed;
+    }
+    const keptA = (page) => page.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs
+        .map((l) => ({ id: l.id, crop: l.cropsDisplay, mailDate: l.mailDate, done: !!l.isComplete, subLots: (l.parcels[0].subLots || []).length }))
+        .sort((x, y) => x.id.localeCompare(y.id)));
+    const A_KEPT = [{ id: 'a', crop: '감자', mailDate: '2026-04-01', done: true, subLots: 1 },
+        { id: 'b', crop: '배추', mailDate: '2026-04-02', done: false, subLots: 0 }];
+
+    test('작물 없던 지번에 작물명을 쓰고 면적 전에 모달로 채워도 그 지번의 레코드를 잇는다', async ({ page }) => {
+        await openSoil(page, noMainCropSeed());
+        await openGroupEdit(page, 2, 'b');
+        await page.locator('.crop-direct-input').first().fill('감자'); // 면적 전 — 자리표시 작물이 빠진다
+        await page.locator('.crop-direct-input').first().press('Tab');  // 자동완성 목록을 닫는다
+        await expect(page.locator('.crop-autocomplete-list.show')).toHaveCount(0);
         await openCropModal(page);
         await renameRow(page, 0, '감자');
-        await page.locator('#area-input-0').fill('50');
+        await page.locator('#area-input-0').fill('80');
+        await page.click('#confirmCropAreaBtn');
+        await saveAndWait(page, 2);
+        expect(await keptA(page)).toEqual(A_KEPT);
+    });
+
+    test('작물 없던 지번에서 빈 모달을 확인한 뒤 다시 열어 채워도 그 지번의 레코드를 잇는다', async ({ page }) => {
+        await openSoil(page, noMainCropSeed());
+        await openGroupEdit(page, 2, 'b');
+        await openCropModal(page);
         await page.click('#confirmCropAreaBtn');
         await openCropModal(page);
-        await renameRow(page, 0, '');
-        await page.click('#confirmCropAreaBtn');                    // 작물이 다시 빈다 — 이번엔 맡긴 id 없음
-        await page.locator('.crop-direct-input').first().fill('무');
-        await page.locator('.area-direct-input').first().fill('60');
+        await renameRow(page, 0, '감자');
+        await page.locator('#area-input-0').fill('80');
+        await page.click('#confirmCropAreaBtn');
+        await saveAndWait(page, 2);
+        expect(await keptA(page)).toEqual(A_KEPT);
+    });
+
+    test('한 카드에 합쳐진 나뉘지 않은 레코드 둘 — 둘째를 지우고 더한 작물은 지운 레코드를 잇지 않는다', async ({ page }) => {
+        const seed = splitSeed().slice(0, 2).map((l, i) => Object.assign(l, {
+            receptionNumber: i === 0 ? '5' : '5-1', cropIndex: undefined, cropSplitCount: undefined }));
+        await openSoil(page, seed);
+        await openGroupEdit(page);
+        await page.locator('.remove-crop-area').first().click(); // 배추(b) ×
+        await openCropModal(page);
+        await page.click('#addCropAreaBtn');
+        await renameRow(page, 1, '감자');
+        await page.locator('#area-input-1').fill('40');
+        await page.click('#confirmCropAreaBtn');
         await saveAndWait(page, 2);
         const got = await byCrop(page);
-        expect(['a', 'b']).not.toContain(got.무.id);
-        expect(got.무.mailDate).toBe('');
-        expect(got.배추).toEqual(ORIG.배추);
+        expect(got.고추).toEqual(ORIG.고추);
+        expect(['a', 'b']).not.toContain(got.감자.id);
+        expect(got.감자.mailDate).toBe('');
     });
+
+    const oddSplits = [
+        ['작물 번호 0', (seed) => { seed[0].cropIndex = 0; }],
+        ['작물 번호 null', (seed) => { seed[0].cropIndex = null; }],
+        ["작물 번호 ''", (seed) => { seed[0].cropIndex = ''; }],
+        ['분할 수 없는 옛 자료(SLS-1-265 이전)', (seed) => seed.forEach((l) => { delete l.cropSplitCount; })],
+    ];
+    for (const [label, tweak] of oddSplits) {
+        test(`나뉜 자료(${label})면 새로 넣은 작물이 옛 레코드를 잇지 않는다`, async ({ page }) => {
+            const seed = splitSeed();
+            tweak(seed);
+            await openSoil(page, seed);
+            await openGroupEdit(page);
+            await openCropModal(page);
+            await page.click('#addCropAreaBtn');
+            await renameRow(page, 3, '감자');
+            await page.locator('#area-input-3').fill('40');
+            for (let i = 0; i < 3; i++) await page.locator('.btn-remove-row[data-index="0"]').click();
+            await page.click('#confirmCropAreaBtn');
+            await saveAndWait(page, 1);
+            expect(['a', 'b', 'c']).not.toContain((await byCrop(page)).감자.id);
+        });
+    }
 });

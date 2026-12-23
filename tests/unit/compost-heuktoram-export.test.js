@@ -154,7 +154,7 @@ describe('실물 양식 구조 대조', () => {
 
     it('6c. 실물 5행 예시를 같은 입력으로 재현하면 42칸이 그대로 같다', () => {
         // 실물 5행: 법인 1221테스트, 신청자 관리자, 동의 Y·Y·Y, 신청인주소 공란.
-        // 6행(AO=N인데 L=관리자)은 재현하지 않는다 — 우리 규칙은 AO=N이면 L을 비운다(소유자 확인 필요).
+        // 6행은 용도구분 액비처방용·연계구분 자가액비라 통째로 재현하지 못한다(우리는 검사결과통보용 고정) — 6d가 개인정보 칸만 본다.
         const ex = log({
             receptionNumber: '1001', date: '2026-12-07',
             farmAddress: '전북특별자치도 완주군 이서면 금평리 4000-1',
@@ -171,6 +171,16 @@ describe('실물 양식 구조 대조', () => {
             finalOpinion: '의견',
         })
         expect(E.buildRow(ex, r).map(String)).toEqual(rowOf(real, 4))
+    })
+
+    it('6d. 실물 6행(AO=N인데 신청자명 있음)과 L·M·U·AN~AP가 같다', () => {
+        const ex = log({ name: '관리자', phoneNumber: '', addressRoad: '', addressDetail: '', address: '',
+            heuktoramOptionalConsent: 'N' })
+        const cols = ['신청자명', '신청인 휴대전화번호', '신청인주소',
+            '흙토람 제공 동의(필수)', '흙토람 제공 동의(선택)', '제3자 \n제공동의(필수)'].map(colOf)
+        const mine = E.buildRow(ex, result())
+        expect(cols.map(c => String(mine[c]))).toEqual(cols.map(c => rowOf(real, 5)[c]))
+        expect(rowOf(real, 5)[colOf('신청자명')]).toBe('관리자')
     })
 })
 
@@ -284,15 +294,15 @@ describe('값 매핑 — 열 위치는 fixture 헤더로 찾는다', () => {
     })
 })
 
-describe('개인정보 동의 — AN·AP 고정, AO가 L·M·U를 연다', () => {
+describe('개인정보 동의 — AN·AP 고정, L·M·U는 AO와 무관 (토양과 같음, SLS-1-311)', () => {
     const at = (row, header) => row[colOf(header)]
     const lmuOf = (over) => {
         const row = E.buildRow(log(over), result())
         return [at(row, '신청자명'), at(row, '신청인 휴대전화번호'), at(row, '신청인주소')]
     }
 
-    it('20. 기본값은 「선택 동의 Y일 때만 채움」이다 (토양 v1.14.24와 다름 — 소유자 확인 필요)', () => {
-        expect(E.PERSONAL_INFO_NEEDS_OPTIONAL_CONSENT).toBe(true)
+    it('20. 기본값은 「동의와 무관하게 채움」이다 (소유자 결정 2026-12-23)', () => {
+        expect(E.PERSONAL_INFO_NEEDS_OPTIONAL_CONSENT).toBe(false)
     })
 
     it.each([
@@ -311,19 +321,18 @@ describe('개인정보 동의 — AN·AP 고정, AO가 L·M·U를 연다', () =>
             .toBe(expected)
     })
 
-    it.each([
-        ['Y', '010-1234-5678', ['홍길동', '01012345678', '경상북도 봉화군 봉화읍 내성로 1 101호'], 'Y + 휴대전화 → 셋 다 채움'],
-        ['Y', '054-672-1234', ['홍길동', '', '경상북도 봉화군 봉화읍 내성로 1 101호'], 'Y + 유선 → M만 공란'],
-        ['Y', '', ['홍길동', '', '경상북도 봉화군 봉화읍 내성로 1 101호'], 'Y + 번호 없음 → M만 공란'],
-        ['N', '010-1234-5678', ['', '', ''], 'N → 셋 다 공란'],
-        [undefined, '010-1234-5678', ['', '', ''], '동의 값 없음 → 셋 다 공란'],
-        ['y', '010-1234-5678', ['', '', ''], '소문자 y → 공란'],
-    ])('23. AO %j · 전화 %j → L·M·U %j (%s)', (consent, phoneNumber, expected) => {
-        expect(lmuOf({ heuktoramOptionalConsent: consent, phoneNumber })).toEqual(expected)
+    const ADDR = '경상북도 봉화군 봉화읍 내성로 1 101호'
+    const CONSENTS = [['Y'], ['N'], [undefined], [null], [''], ['y']]
+    it.each(CONSENTS)('23. AO %j여도 L·M·U가 채워진다 — 휴대전화면 셋 다, 유선·없음이면 M만 공란', (consent) => {
+        const of = (phoneNumber) => lmuOf({ heuktoramOptionalConsent: consent, phoneNumber })
+        expect(of('010-1234-5678')).toEqual(['홍길동', '01012345678', ADDR])
+        expect(of('054-672-1234')).toEqual(['홍길동', '', ADDR])
+        expect(of('')).toEqual(['홍길동', '', ADDR])
     })
 
-    it.each(PHONE_CASES)('24. 정규화 표(토양 AU와 공유) · %j → M %j (%s)', (phoneNumber, expected) => {
-        expect(lmuOf({ phoneNumber })[1]).toBe(expected)
+    it.each(PHONE_CASES)('24. 정규화 표(토양 AU와 공유) · %j → M %j (%s) — 동의 Y·N 같음', (phoneNumber, expected) => {
+        expect(lmuOf({ phoneNumber, heuktoramOptionalConsent: 'Y' })[1]).toBe(expected)
+        expect(lmuOf({ phoneNumber, heuktoramOptionalConsent: 'N' })[1]).toBe(expected)
     })
 
     it.each([
@@ -343,9 +352,10 @@ describe('개인정보 동의 — AN·AP 고정, AO가 L·M·U를 연다', () =>
     ])('26. 신청자명 %j → L %j (법인도 대표자 성명)', (name, expected) => {
         expect(lmuOf({ name })[0]).toBe(expected)
         expect(lmuOf({ name, applicantType: '법인' })[0]).toBe(expected)
+        expect(lmuOf({ name, heuktoramOptionalConsent: 'N' })[0]).toBe(expected)
     })
 
-    it('27. 휴대전화가 아니어서 M을 비운 시료번호를 모은다 (동의 Y만, 중복 제거)', () => {
+    it('27. 휴대전화가 아니어서 M을 비운 시료번호를 모은다 (동의와 무관 — 토양과 같음, 중복 제거)', () => {
         const rows = [
             log({ id: 'a', receptionNumber: '1', phoneNumber: '054-672-1234' }),
             log({ id: 'b', receptionNumber: '1', phoneNumber: '02-123-4567' }),
@@ -353,8 +363,10 @@ describe('개인정보 동의 — AN·AP 고정, AO가 L·M·U를 연다', () =>
             log({ id: 'd', receptionNumber: '3', phoneNumber: '' }),
             log({ id: 'e', receptionNumber: '4', phoneNumber: '054-672-1234', heuktoramOptionalConsent: 'N' }),
             log({ id: 'f', receptionNumber: '5', phoneNumber: '011-123-4567' }),
+            log({ id: 'g', receptionNumber: '6', phoneNumber: '02-123-4567', heuktoramOptionalConsent: undefined }),
+            log({ id: 'h', receptionNumber: '7', phoneNumber: '010-1234-5678', heuktoramOptionalConsent: 'N' }),
         ].map(l => ({ key: l.id, log: l }))
-        expect(E.nonMobileReceptionNumbers(rows)).toEqual(['1', '5'])
+        expect(E.nonMobileReceptionNumbers(rows)).toEqual(['1', '4', '5', '6'])
     })
 
     it('28. exportFile이 비운 시료번호를 돌려준다', async () => {

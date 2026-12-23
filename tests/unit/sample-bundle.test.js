@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest'
 
 // 한 시료 묶음 (SLS-1-312, sample-log-electron SAMPL-1-200 이식).
 // 데이터 손실 위험(다른 시료에 결과가 들어감)이 있는 변경이라
@@ -220,6 +220,43 @@ describe('흙토람 결과 복사 (실제 HeuktoramManager.syncToSiblings)', () 
         m.applyBulkValues()
         expect(['a', 'b', 'x', 'y'].map(id => m.testResults[keyOf(m, id)]?.usageCode)).toEqual(['2', '2', undefined, undefined])
         expect(m.testResults[keyOf(m, 'b')]?.testDate).toBe('2027-05-01')
+    })
+    describe('검정일 일괄 선택·삭제 (실제 bindEvents 콜백)', () => {
+        function wired(logs, pre) {
+            const m = manager(logs, pre)
+            const input = document.createElement('input')
+            const clearBtn = document.createElement('button')
+            clearBtn.id = 'clearTestDateBtn'
+            document.body.appendChild(clearBtn)
+            Object.assign(m, { bulkTestDateInput: input, saveTestResults: () => {}, render: () => {} })
+            m.bindEvents()
+            return { m, input, clearBtn }
+        }
+        afterEach(() => { document.getElementById('clearTestDateBtn')?.remove() })
+        const seedLogs = () => [
+            rec('a', '5', { sampleBundleId: 'B1' }), rec('b', '6', { sampleBundleId: 'B1' }),
+            rec('x', '5', { groupId: 'G2', sampleBundleId: 'B2' }), rec('y', '9', { groupId: 'G2', sampleBundleId: 'B2' })]
+        const dates = (m) => ['a', 'b', 'x', 'y'].map(id => m.testResults[keyOf(m, id)]?.testDate)
+
+        it('🚨 묶음 일부만 연 화면에서 검정일을 고르면 화면 밖 묶음 구성원에도 들어간다', () => {
+            const { m, input } = wired(seedLogs(), new Set(['a']))
+            input.value = '2026-12-22'
+            input.dispatchEvent(new Event('change'))
+            expect(dates(m)).toEqual(['2026-12-22', '2026-12-22', undefined, undefined])
+        })
+        it('🚨 묶음 일부만 연 화면에서 검정일을 지우면 다시 열어도 되살아나지 않는다', () => {
+            const { m, clearBtn } = wired(seedLogs(), new Set(['a']))
+            m.testResults[keyOf(m, 'a')] = { testDate: '2026-12-22' }
+            m.testResults[keyOf(m, 'b')] = { testDate: '2026-12-22' }
+            m.testResults[keyOf(m, 'x')] = { testDate: '2026-11-01' }
+            m.testResults[keyOf(m, 'y')] = { testDate: '2026-11-01' }
+            const prevConfirm = window.confirm
+            window.confirm = () => true
+            try { clearBtn.click() } finally { window.confirm = prevConfirm }
+            expect(dates(m)).toEqual(['', '', '2026-11-01', '2026-11-01'])
+            m.reconcileBundleResults() // loadData가 여는 때마다 부른다
+            expect(dates(m)).toEqual(['', '', '2026-11-01', '2026-11-01'])
+        })
     })
     it('값을 지우면 묶음 전체에서 지워진다', () => {
         const m = manager([rec('a', '5', { sampleBundleId: 'B1' }), rec('b', '6', { sampleBundleId: 'B1' })])

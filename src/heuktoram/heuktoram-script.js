@@ -430,9 +430,11 @@ class HeuktoramManager {
         this.bulkTestDateInput?.addEventListener('change', () => {
             const testDate = this.bulkTestDateInput.value;
             if (!testDate) return;
+            // 직접 입력과 같은 경계로 화면 밖 묶음 구성원에도 쓴다 (SLS-1-312)
             for (const row of this.flatRows) {
                 if (!this.testResults[row.key]) this.testResults[row.key] = {};
                 this.testResults[row.key].testDate = testDate;
+                this.writeToSiblings(row.key, 'testDate', testDate);
             }
             this.saveTestResults();
             this.render();
@@ -442,10 +444,12 @@ class HeuktoramManager {
         // 검정일 일괄 삭제
         document.getElementById('clearTestDateBtn')?.addEventListener('click', () => {
             if (!confirm('모든 행의 검정일을 삭제하시겠습니까?')) return;
+            // 화면 밖 묶음 구성원에 날짜가 남으면 다음에 열 때 묶음 빈 칸 채우기가 되살린다 (SLS-1-312)
             for (const row of this.flatRows) {
                 if (this.testResults[row.key]) {
                     this.testResults[row.key].testDate = '';
                 }
+                this.writeToSiblings(row.key, 'testDate', '');
             }
             if (this.bulkTestDateInput) this.bulkTestDateInput.value = '';
             this.saveTestResults();
@@ -1055,8 +1059,13 @@ class HeuktoramManager {
     }
 
     syncToSiblings(key, field, value) {
+        this.updateSiblingCells(this.writeToSiblings(key, field, value), field, value);
+    }
+
+    /** 형제 행에 값만 쓴다 — 끝에 render()하는 일괄 경로용(행마다 셀을 고치지 않는다) */
+    writeToSiblings(key, field, value) {
         const editedRow = (this.allRows || this.flatRows).find(r => r.key === key);
-        if (!editedRow) return;
+        if (!editedRow) return [];
         const siblingRows = this.siblingRowsOf(editedRow);
         for (const sibling of siblingRows) {
             if (!this.testResults[sibling.key]) {
@@ -1064,7 +1073,7 @@ class HeuktoramManager {
             }
             this.testResults[sibling.key][field] = value;
         }
-        this.updateSiblingCells(siblingRows, field, value);
+        return siblingRows;
     }
 
     /**
@@ -1300,10 +1309,10 @@ class HeuktoramManager {
             // 직접 입력과 같이 결과를 함께 쓰는 행(본번·묶음)에도 쓴다 — 묶음 일부만 고르면 갈린다 (SLS-1-312)
             if (testDate) {
                 this.testResults[key].testDate = testDate;
-                this.syncToSiblings(key, 'testDate', testDate);
+                this.writeToSiblings(key, 'testDate', testDate);
             }
             this.testResults[key].usageCode = usageCode;
-            this.syncToSiblings(key, 'usageCode', usageCode);
+            this.writeToSiblings(key, 'usageCode', usageCode);
             applied++;
         }
 

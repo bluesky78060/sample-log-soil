@@ -209,15 +209,28 @@ describe('세 내보내기 경로가 보정을 거친다', () => {
             sampleType: '가축분퇴비', animalType: '돼지', purpose: '성분검사',
         } }]
 
-        it('다운로드 파일은 CT 첫 엔트리·bin 선언 없음이고 Q·W 검증이 남는다', async () => {
+        it('다운로드 파일은 CT 첫 엔트리·bin 선언 없음이고 S·Z 검증이 남는다', async () => {
             capture()
             await E.exportFile(rows, { c1: { testDate: '2026-07-20', maturity: '부숙완료' } }, 't.xlsx')
             expect(captured, 'downloadBuffer 에 도달하지 않았다').toBeTruthy()
-            expect((await names(captured))[0]).toBe(CT)
+            const entries = await names(captured)
+            expect(entries[0]).toBe(CT)
+            // 실물 양식의 printerSettings1.bin 은 우리 출력에 없다 — 양식을 복사하지 않고 새로 만든다
+            expect(entries.some(n => n.endsWith('.bin'))).toBe(false)
             expect(await ctOf(captured)).not.toContain('binary.macroEnabled.main')
-            const sheet = await sheetOf(captured)
-            expect(sheet).toContain('Q5:Q1048576')
-            expect(sheet).toContain('W5:W1048576')
+            expect(await sheetOf(captured)).toContain('sqref="S5:S1048576 Z5:Z1048576"')
+        })
+
+        // 실물(2026-12) [Content_Types].xml 에는 printerSettings 용 bin Default 가 있다.
+        // 그건 xlsb 선언이 아니다 — 보정이 그것까지 지우면 정상 파일을 망가뜨린다.
+        it('실물 양식의 printerSettings bin 선언은 xlsb 선언과 구별해 남긴다', async () => {
+            const fixture = readFileSync(resolve(process.cwd(), 'tests/fixtures/heuktoram-compost-form-2026-12.xlsx'))
+            const PS = '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/>'
+            expect(await ctOf(fixture)).toContain(PS)
+            const out = await finalizeXlsxPackage(fixture, JSZip)
+            expect((await names(out))[0]).toBe(CT)
+            expect(await ctOf(out)).toContain(PS)
+            expect(await names(out)).toContain('xl/printerSettings/printerSettings1.bin')
         })
     })
 })

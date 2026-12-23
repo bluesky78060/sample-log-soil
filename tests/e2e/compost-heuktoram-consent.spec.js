@@ -123,3 +123,58 @@ test.describe('검정결과 페이지 흙토람 내보내기 행 필터 (SLS-1-3
         await expect.poll(() => page.evaluate(() => window.__exported)).toEqual(['101', '103'])
     })
 })
+
+// 2026-12 양식 42열: 가로채지 않고 실제 exportFile이 내려준 파일을 연다.
+// 유닛은 메모리 워크북을 보므로 DV 주입·포장 보정·화면 토스트까지 이어지는지는 여기서만 보인다.
+test.describe('검정결과 흙토람 내보내기 실제 산출물 — 42열 (SLS-1-309)', () => {
+    const XLSX = require('xlsx')
+    const JSZip = require('jszip')
+    const { readFile } = require('node:fs/promises')
+    const base = {
+        farmName: '가나농장', farmAddress: '경상북도 봉화군 봉화읍 문단리 699-2',
+        sampleType: '가축분퇴비', animalType: '돼지', farmArea: '2000', farmAreaUnit: 'm2',
+        date: `${YEAR}-07-01`, isComplete: false, name: '홍길동',
+        addressRoad: '경상북도 봉화군 봉화읍 내성로 1', addressDetail: '101호',
+    }
+    const logs = [
+        { ...base, id: 'c0', receptionNumber: '101', phoneNumber: '010-1234-5678', heuktoramOptionalConsent: 'Y' },
+        { ...base, id: 'c1', receptionNumber: '102', phoneNumber: '010-9999-0000', heuktoramOptionalConsent: 'Y' },
+        { ...base, id: 'c2', receptionNumber: '103', phoneNumber: '054-672-1234', heuktoramOptionalConsent: 'Y' },
+        { ...base, id: 'c3', receptionNumber: '104', phoneNumber: '010-1234-5678', heuktoramOptionalConsent: 'N' },
+    ]
+
+    test('체크한 행만 42열로 나가고, 동의별 L·M·U·AN~AP와 S·Z 드롭다운·포장 보정이 남는다', async ({ page }) => {
+        await page.goto('/compost-analysis/')
+        await page.evaluate(({ year, logs }) => {
+            localStorage.setItem(`compostSampleLogs_${year}`, JSON.stringify(logs))
+            localStorage.setItem('compostAnalysis_year', year)
+            localStorage.setItem('compostAnalysis_selected_ids', '[]')
+        }, { year: YEAR, logs })
+        await page.reload()
+        await page.waitForFunction(() => !!window.compostAnalysisPage, { timeout: 10000 })
+        for (const id of ['c0', 'c2', 'c3']) await page.locator(`.row-checkbox[data-id="${id}"]`).check()
+
+        const [download] = await Promise.all([
+            page.waitForEvent('download', { timeout: 20000 }),
+            page.click('#exportHeuktoramBtn'),
+        ])
+        const bytes = await readFile(await download.path())
+
+        const zip = await JSZip.loadAsync(bytes)
+        expect(Object.keys(zip.files)[0]).toBe('[Content_Types].xml')
+        expect(await zip.file('[Content_Types].xml').async('string')).not.toContain('binary.macroEnabled.main')
+        expect(await zip.file('xl/worksheets/sheet1.xml').async('string')).toContain('sqref="S5:S1048576 Z5:Z1048576"')
+
+        const ws = XLSX.read(bytes, { type: 'buffer' }).Sheets['검정정보일괄입력']
+        expect(ws['!ref']).toBe('A1:AP7')
+        const v = (ref) => (ws[ref] ? String(ws[ref].v) : '')
+        const pick = (r) => ['K', 'L', 'M', 'U', 'AN', 'AO', 'AP'].map(c => v(`${c}${r}`))
+        expect([5, 6, 7].map(pick)).toEqual([
+            ['101', '홍길동', '01012345678', '경상북도 봉화군 봉화읍 내성로 1 101호', 'Y', 'Y', 'Y'],
+            ['103', '홍길동', '', '경상북도 봉화군 봉화읍 내성로 1 101호', 'Y', 'Y', 'Y'],
+            ['104', '', '', '', 'Y', 'N', 'Y'],
+        ])
+
+        await expect(page.locator('.toast.warning', { hasText: '휴대전화 칸을 비운 시료번호: 103' })).toBeVisible()
+    })
+})

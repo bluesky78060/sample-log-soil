@@ -4,6 +4,8 @@
  * 흙토람 서식(.xlsx)으로 내보내는 페이지 스크립트
  */
 
+import { hasPhone, heuktoramMobile } from '../shared/heuktoram-phone.js';
+
 // ========================================
 // 상수 정의
 // ========================================
@@ -163,27 +165,6 @@ const GONGIK_WS_HEADER3 = {
     31: '교환성마그네슘', 32: '유효규산', 33: '전기전도도', 34: '석회소요량', 35: '질산태질소',
     36: '양이온치환용량', 37: '암모니아태질소'
 };
-
-/** 전화번호 입력이 있는지(값 검증 아님) */
-function hasPhone(value) {
-    return (typeof value === 'string' && value.trim() !== '') || typeof value === 'number';
-}
-
-/**
- * 흙토람 AU(신청인 휴대전화) 값. 010으로 시작하는 11자리만, 아니면 '' (SLS-1-304).
- * 정규화(하이픈·공백·+82·0082·전각)는 sample-log-electron의 farmer-id.js normalizePhone과 같은 규칙이다.
- * soil에는 그 모듈이 없어 여기 둔다.
- */
-function heuktoramMobile(value) {
-    if (typeof value !== 'string' && typeof value !== 'number') return '';
-    const raw = String(value).normalize('NFKC').trim();
-    let digits = raw.replace(/\D/g, '');
-    if (/^\+\s*82/.test(raw)) digits = digits.slice(2);
-    else if (digits.startsWith('0082')) digits = digits.slice(4);
-    else return /^010\d{8}$/.test(digits) ? digits : '';
-    if (!digits.startsWith('0')) digits = `0${digits}`;
-    return /^010\d{8}$/.test(digits) ? digits : '';
-}
 
 /**
  * 경작자 주소 → 흙토람 U~AB 8칸 [시도, 시군구, 읍면동, 도로명, 본번, 부번, 동/층/호, (법정동, 공동주택명)].

@@ -293,4 +293,24 @@ describe('검정결과 페이지 흙토람 내보내기 행 필터 (SLS-1-309)',
         await page.exportToHeuktoram()
         expect(exportedKeys()).toEqual(['k1'])
     })
+
+    const NON_MOBILE_MSG = '휴대전화(010 11자리)가 아니어서 휴대전화 칸을 비운 시료번호: 101, 103'
+
+    it('휴대전화 칸을 비운 시료번호를 성공 토스트 뒤에 경고로 알린다 (토양과 같은 문구)', async () => {
+        setupPage(3)
+        exportFile.mockResolvedValue({ nonMobile: ['101', '103'] })
+        await page.exportToHeuktoram()
+        expect(window.showToast.mock.calls.slice(-2)).toEqual([
+            ['3건을 내보냈습니다.', 'success'],
+            [NON_MOBILE_MSG, 'warning'],
+        ])
+    })
+
+    it.each([[{ nonMobile: [] }], [undefined], [{}]])('비운 번호가 없으면(%j) 경고하지 않는다', async (ret) => {
+        setupPage(2)
+        exportFile.mockResolvedValue(ret)
+        await page.exportToHeuktoram()
+        expect(window.showToast.mock.calls.at(-1)).toEqual(['2건을 내보냈습니다.', 'success'])
+        expect(window.showToast.mock.calls.some(([, type]) => type === 'error')).toBe(false)
+    })
 })

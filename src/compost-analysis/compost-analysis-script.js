@@ -638,10 +638,14 @@
 
             try {
                 const today = new Date().toISOString().slice(0, 10);
-                // exportFile이 Q·W열 드롭다운까지 주입한다 (JSZip 필요)
-                await E.exportFile(targetRows, this.results,
-                    `흙토람_성분검사결과_${this.year}_${today}.xlsx`);
+                // exportFile이 S·Z열 드롭다운까지 주입한다 (JSZip 필요)
+                const { nonMobile = [] } = await E.exportFile(targetRows, this.results,
+                    `흙토람_성분검사결과_${this.year}_${today}.xlsx`) || {};
                 window.showToast?.(`${targetRows.length}건을 내보냈습니다.`, 'success');
+                // 토양 흙토람과 같은 문구 (heuktoram-script.js)
+                if (nonMobile.length > 0) {
+                    window.showToast?.(`휴대전화(010 11자리)가 아니어서 휴대전화 칸을 비운 시료번호: ${nonMobile.join(', ')}`, 'warning');
+                }
             } catch (e) {
                 (window.logger?.error || console.error)('흙토람 내보내기 실패:', e);
                 window.showToast?.('내보내기에 실패했습니다. 잠시 후 다시 시도해 주세요.', 'error');

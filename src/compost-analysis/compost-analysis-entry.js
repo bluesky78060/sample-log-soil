@@ -11,7 +11,7 @@ window.XLSX = XLSX;
 window.XLSXRead = XLSXRead;
 window.JSZip = JSZip;
 
-// JSZip — 36열 양식의 Q·W열 드롭다운(dataValidation) 주입에 필요하다 (SLS-1-200).
+// JSZip — 42열 양식의 S·Z열 드롭다운(dataValidation) 주입에 필요하다 (SLS-1-200, SLS-1-309).
 //    SheetJS는 dataValidation을 쓰지 못해 생성된 xlsx(zip)의 sheet XML에 직접 넣는다.
 //    ⚠️ 없으면 injectDataValidations가 **조용히 건너뛴다** — 유효성이 재현되지 않는다.
 //    (result-importer는 JSZip을 쓰지 않는다 — 참조 0건)
@@ -38,5 +38,5 @@ import '../shared/lot-address-parser.js';      // SLS-1-200: 지번 주소 7열 
 import '../heuktoram/heuktoram-result-importer.js';
 
 // Main script
-import './compost-heuktoram-export.js';   // SLS-1-200: 36열 양식
+import './compost-heuktoram-export.js';   // SLS-1-309: 42열 양식
 import './compost-analysis-script.js';

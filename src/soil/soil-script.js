@@ -1847,7 +1847,10 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         if (cropName && cropArea) {
             if (parcel.crops.length === 0) {
-                parcel.crops.push({ name: cropName, area: cropArea, code: '', unit: unit });
+                // 비웠다 다시 쓴 첫 작물은 같은 작물이다 — 비울 때 맡겨 둔 레코드 id를 되돌린다 (SLS-1-312 후속)
+                const origLogId = parcel.clearedOrigLogId;
+                delete parcel.clearedOrigLogId;
+                parcel.crops.push({ name: cropName, area: cropArea, code: '', unit: unit, ...(origLogId ? { origLogId } : {}) });
             } else {
                 parcel.crops[0].name = cropName;
                 parcel.crops[0].area = cropArea;
@@ -1855,6 +1858,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             }
         } else {
             if (parcel.crops.length === 1 && (!parcel.crops[0].name || !parcel.crops[0].area)) {
+                if (parcel.crops[0].origLogId) parcel.clearedOrigLogId = parcel.crops[0].origLogId;
                 parcel.crops = [];
             }
         }
@@ -1992,6 +1996,24 @@ class SoilSampleManager extends window.BaseSampleManager {
                 </div>
             `;
         }).join(''));
+    }
+
+    /**
+     * 카드의 첫 작물 칸을 parcel.crops[0]에 맞춘다. 모달에서 첫 작물을 지우면 칸에 옛 이름이 남고,
+     * 그 뒤 칸을 건드리면 updateFirstCrop이 새 첫 작물 이름을 옛 이름으로 덮었다 (SLS-1-312 후속).
+     */
+    _syncFirstCropInputs(parcel) {
+        const first = parcel.crops[0] || { name: '', area: '' };
+        const cropInput = document.querySelector(`.crop-direct-input[data-id="${parcel.id}"]`);
+        const areaInput = document.querySelector(`.area-direct-input[data-id="${parcel.id}"]`);
+        const unitToggle = document.getElementById(`area-unit-${parcel.id}`);
+        if (cropInput) cropInput.value = first.name || '';
+        if (areaInput) areaInput.value = first.area ?? '';
+        if (unitToggle) {
+            const unit = first.unit || 'm2';
+            unitToggle.dataset.unit = unit;
+            unitToggle.querySelectorAll('.unit-btn').forEach(b => b.classList.toggle('active', b.dataset.value === unit));
+        }
     }
 
     getSubLotLabel(subLotTarget, parcel) {
@@ -2250,6 +2272,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         } else {
             const parcel = this.parcels.find(p => p.id === this.currentParcelIdForCrop);
             parcel.crops = validCrops;
+            delete parcel.clearedOrigLogId; // 맡겨 둔 id는 칸을 다시 쓸 때만 돌아온다 — 모달이 목록을 바꾸면 끝
+            this._syncFirstCropInputs(parcel);
             this.updateCropsAreaDisplay(this.currentParcelIdForCrop);
             this.updateParcelSummary(this.currentParcelIdForCrop);
             this.updateParcelsData();
@@ -2335,7 +2359,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 validCrops.forEach((crop, cropIndex) => {
                     const baseNum = isFillNumber ? `F${num}` : String(num);
                     const receptionNumber = cropIndex === 0 ? baseNum : `${baseNum}-${cropIndex}`;
-                    const existingLog = pickExisting(parcel);
+                    const existingLog = pickExisting(parcel, crop);
                     logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
                         receptionNumber, commonData, groupId, index,
                         totalParcels: validParcels.length,
@@ -2346,7 +2370,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 });
             } else {
                 const receptionNumber = isFillNumber ? `F${num}` : String(num);
-                const existingLog = pickExisting(parcel);
+                const existingLog = pickExisting(parcel, validCrops[0]);
                 logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
                     receptionNumber, commonData, groupId, index,
                     totalParcels: validParcels.length,
@@ -2360,9 +2384,13 @@ class SoilSampleManager extends window.BaseSampleManager {
 
     /**
      * 그룹 수정에서 새 레코드가 이을 기존 레코드를 고른다. 신규 등록이면 늘 undefined.
-     * 화면에서 연 필지(origLogIds가 있음)는 **그 필지의 레코드만** 잇는다 — 순서로 짝지으면
-     * 필지를 지울 때 뒤 지번이 앞 지번의 id와 검정결과(행 키 = id)를 물려받고, 묶음이면
-     * 흙토람 화면이 그 결과를 묶음 전체에 채운다 (SLS-1-312). 새로 넣은 필지는 새 id를 받는다.
+     * 화면에서 연 필지(origLogIds가 있음)는 **그 필지의 레코드만** 잇는다 (SLS-1-312).
+     * 작물로 나뉜 지번은 작물이 들고 온 `origLogId`로 고른다 (SLS-1-312 후속) — 작물 자리로 짝지으면
+     * 첫·가운데 작물을 지울 때 뒤 작물이 앞 작물의 id·검정결과(행 키 = id)를 물려받는다.
+     * 그다음 다른 작물이 들고 있지 않은 같은 이름 작물의 레코드(지웠다 다시 넣음).
+     * 새 작물·새 필지는 새 id를 받는다 — 작물이 하나 남았다고 남은 옛 레코드를 주면 새 작물이
+     * 옛 작물의 결과를 물려받는다. 작물이 없는 지번만 필지의 남은 레코드를 잇는다(물려받을 작물 결과가 없다).
+     * 첫 작물 칸을 비웠다 다시 쓰는 경로는 updateFirstCrop이 id를 지킨다.
      * 카드로 연 수정이 아니면(origLogIds도 없음) 예전처럼 순서대로 짝짓는다. 판단을 남은 카드로만
      * 하면 기존 카드를 모두 지우고 새 카드만 남긴 저장이 순서 짝짓기로 떨어진다.
      */
@@ -2373,9 +2401,25 @@ class SoilSampleManager extends window.BaseSampleManager {
             return () => oldGroupLogs[idx++];
         }
         const byId = new Map(oldGroupLogs.map(l => [String(l.id), l]));
+        const ownIds = (parcel) => (parcel.origLogIds || []).map(String).filter(x => byId.has(x));
+        const carried = (crop) => (crop && crop.origLogId != null ? String(crop.origLogId) : null);
+        const reserved = new Set();
+        validParcels.forEach(p => {
+            const own = ownIds(p);
+            (p.crops || []).forEach(c => {
+                const id = carried(c);
+                if (id && own.includes(id) && (c.name || '').trim()) reserved.add(id);
+            });
+        });
         const used = new Set();
-        return (parcel) => {
-            const id = (parcel.origLogIds || []).map(String).find(x => byId.has(x) && !used.has(x));
+        const nameOf = (l) => String(l.parcels?.[0]?.crops?.[0]?.name || l.cropsDisplay || '').trim();
+        return (parcel, crop) => {
+            const own = ownIds(parcel).filter(x => !used.has(x));
+            const spare = own.filter(x => !reserved.has(x));
+            const name = String((crop && crop.name) || '').trim();
+            const id = own.find(x => x === carried(crop))
+                || spare.find(x => name && nameOf(byId.get(x)) === name)
+                || (crop ? undefined : spare[0]);
             if (id === undefined) return undefined;
             used.add(id);
             return byId.get(id);
@@ -3027,6 +3071,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         const parcelLogIds = [];
         sortedParcelIndices.forEach(pIdx => {
             const logsForParcel = parcelMap.get(pIdx);
+            // 접수번호 순(5 · 5-1 · 5-2) — 대표 레코드와 작물 자리가 저장 순서에 흔들리지 않게 (SLS-1-312 후속)
+            logsForParcel.sort((a, b) => SB.compareReceptionNumbers(a.receptionNumber, b.receptionNumber));
             // 해당 필지 대표 레코드 — 폴백 권위필드 소스(외부 firstLog=groupLogs[0]와 구분)
             const parcelRepLog = logsForParcel[0];
             // SLS-1-164: parcels[0]이 빈 stub여도 카드를 누락하지 않도록 빈 객체로 합성
@@ -3041,7 +3087,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                 if (crops.length === 0 && R.cropsFromDisplay) {
                     crops = R.cropsFromDisplay(log);
                 }
-                crops.forEach(c => mergedCrops.push({ ...c }));
+                // 저장 때 작물이 제 레코드를 잇는 근거 (_existingLogPicker). 레코드에는 남기지 않는다
+                crops.forEach(c => mergedCrops.push({ ...c, origLogId: String(log.id) }));
             });
 
             const parcelId = `parcel-${this.parcelIdCounter++}`;
@@ -3050,16 +3097,14 @@ class SoilSampleManager extends window.BaseSampleManager {
                 lotAddress: parcel.lotAddress || parcelRepLog.lotAddress || '',
                 isMountain: parcel.isMountain || false,
                 subLots: parcel.subLots ? [...parcel.subLots] : [],
-                crops: mergedCrops.length > 0 ? mergedCrops : [{ name: '', area: '' }],
+                crops: mergedCrops.length > 0 ? mergedCrops : [{ name: '', area: '', origLogId: String(parcelRepLog.id) }],
                 category: R.resolveParcelCategory ? R.resolveParcelCategory(parcel.category, parcelRepLog) : (parcel.category || ''),
                 purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, parcelRepLog) : (parcel.purpose || ''),
                 note: parcel.note || ''
             };
             this.parcels.push(newParcel);
             parcelBundleIds.push(logsForParcel.map(l => SB.bundleIdOf(l)).find(Boolean) || '');
-            parcelLogIds.push([...logsForParcel]
-                .sort((a, b) => SB.compareReceptionNumbers(a.receptionNumber, b.receptionNumber))
-                .map(l => l.id));
+            parcelLogIds.push(logsForParcel.map(l => l.id));
             this.renderParcelCard(newParcel, this.parcels.length);
         });
 

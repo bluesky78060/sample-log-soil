@@ -6,6 +6,7 @@
  *  - 성토(F접두) 시료는 번호가 같아도 일반 시료와 별개 그룹으로 분리한다.
  *    예: '503'과 'F503'은 base는 같지만 isFill이 달라 다른 그룹.
  *  - 본번이 빈 문자열('')이면 그룹 없음(어떤 그룹과도 매칭되지 않음).
+ *  - 같은 「한 시료 묶음」(sampleBundleId)은 번호가 달라도 같은 그룹 (SLS-1-312). groupId는 보지 않는다.
  *
  * SoilSampleManager의 완료 버튼 그룹 연동(_bindTableEvents)과
  * 일괄 완료 대상 계산(_bindBulkActions)이 모두 이 함수에 위임한다(알고리즘 단일화).
@@ -14,6 +15,9 @@
  */
 (function () {
     'use strict';
+
+    // sample-bundle.js의 bundleIdOf와 같은 규칙 — 이 모듈은 단독으로도 쓰여 사본을 둔다
+    const bundleOf = (log) => (typeof log?.sampleBundleId === 'string' ? log.sampleBundleId.trim() : '');
 
     /**
      * 접수번호를 그룹 키로 파싱한다.
@@ -39,17 +43,22 @@
     }
 
     /**
-     * 단일 접수번호와 같은 그룹인 로그 전체를 반환한다 (테이블 완료 버튼용).
-     * @param {Array<{receptionNumber?: string}>} logs
-     * @param {string} receptionNumber
-     * @returns {Array} 같은 그룹 로그 배열 (base가 비면 빈 배열)
+     * 기준 시료와 같은 그룹인 로그 전체를 반환한다 (테이블 완료 버튼용).
+     * 기준을 로그 객체로 주면 같은 묶음(번호가 달라도)까지 넣는다. 접수번호 문자열만 주면 본번 그룹만.
+     * @param {Array<{receptionNumber?: string, sampleBundleId?: string}>} logs
+     * @param {string|{receptionNumber?: string, sampleBundleId?: string}} target 접수번호 또는 기준 로그
+     * @returns {Array} 같은 그룹 로그 배열 (본번도 묶음도 없으면 빈 배열)
      */
-    function findRelatedLogs(logs, receptionNumber) {
-        const target = parseReceptionGroup(receptionNumber);
-        if (target.base === '') return [];
+    function findRelatedLogs(logs, target) {
+        const targetLog = (target && typeof target === 'object') ? target : null;
+        const parsed = parseReceptionGroup(targetLog ? (targetLog.receptionNumber || '') : target);
+        const targetBundle = bundleOf(targetLog);
+        if (parsed.base === '' && !targetBundle) return [];
         return (logs || []).filter(l => {
+            if (targetBundle && bundleOf(l) === targetBundle) return true;
+            if (parsed.base === '') return false;
             const g = parseReceptionGroup(l.receptionNumber || '');
-            return g.base === target.base && g.isFill === target.isFill;
+            return g.base === parsed.base && g.isFill === parsed.isFill;
         });
     }
 
@@ -70,10 +79,17 @@
                 return parseReceptionGroup(log?.receptionNumber || '');
             })
             .filter(g => g.base);
+        const selectedBundles = new Set((selectedIds || [])
+            .map(id => bundleOf(all.find(l => String(l.id) === String(id))))
+            .filter(Boolean));
 
         const targetIds = new Set();
         all.forEach(log => {
             if (selectedSet.has(String(log.id))) {
+                targetIds.add(String(log.id));
+                return;
+            }
+            if (selectedBundles.has(bundleOf(log))) {
                 targetIds.add(String(log.id));
                 return;
             }

@@ -20,6 +20,8 @@ import '../shared/address-parser.js';
 // SLS-1-265: 하위 지번 접수번호 계산을 접수 화면과 **같은 함수**로 한다.
 // 이게 없으면 흙토람만 옛 계산식으로 떨어져 `503-1`이 두 번 나온다.
 import '../soil/soil-log-record.js';
+// 한 시료 묶음 (SLS-1-312) — 결과 복사·묶음 빈칸 채우기 판정 (heuktoram-script.js 전)
+import '../soil/sample-bundle.js';
 import '../shared/lot-address-parser.js';   // SLS-1-200: 지번 파서 공유 (SIDO_LIST 뒤)
 import '../shared/theme.js';
 import '../shared/tooltip.js';

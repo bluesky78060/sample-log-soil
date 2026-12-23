@@ -122,6 +122,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         // Soil-specific state
         this.parcels = [];
         this.parcelIdCounter = 0;
+        this.resetBundleState();
         this.currentRegistrationData = null;
         // SLS-1-122: Firebase 삭제 실패 시 보류 큐 — online 복귀 시 재시도해
         //            클라우드 잔존 문서로 인한 삭제 레코드 부활을 방지한다.
@@ -505,6 +506,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             // 폼 리셋 시 필지도 초기화
             this.form.addEventListener('reset', () => {
                 setTimeout(() => {
+                    this.resetBundleState();
                     this.parcels = [];
                     this.parcelIdCounter = 0;
                     if (this.parcelsContainer) this.parcelsContainer.innerHTML = '';
@@ -607,7 +609,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         const year = parseInt(this.selectedYear, 10);
         const promises = arr
             .filter(log => log.id)
-            .map(log => window.firestoreDb.save('soil', year, String(log.id), log));
+            .map(log => window.firestoreDb.save('soil', year, String(log.id), this._forCloud(log)));
         Promise.allSettled(promises).then(results => {
             // save는 실패 시 reject가 아닌 false 반환 — value===false도 실패로 판정해야 함
             const failed = results.filter(r => r.status === 'rejected' || r.value === false);
@@ -616,6 +618,14 @@ class SoilSampleManager extends window.BaseSampleManager {
                 this.showToast(`클라우드 동기화 ${failed.length}건 실패`, 'warning');
             }
         });
+    }
+
+    /**
+     * Firestore는 merge 저장이라 필드가 빠진 레코드(옛 JSON·옛 자동저장)를 올리면 클라우드의
+     * 옛 묶음 id가 남는다 — 올리는 사본에만 ''를 채운다 (SLS-1-312).
+     */
+    _forCloud(log) {
+        return typeof log?.sampleBundleId === 'string' ? log : { ...log, sampleBundleId: '' };
     }
 
     /**
@@ -724,7 +734,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 this.log('⏳ 기존 전체 동기화 대기 중...');
                 await previous.catch(() => {});  // 이전 실패는 흡수, 직렬성만 보장
             }
-            const snapshot = [...this.sampleLogs]; // 레이스 컨디션 방지: 락 진입 시점 스냅샷
+            const snapshot = this.sampleLogs.map(l => this._forCloud(l)); // 레이스 컨디션 방지: 락 진입 시점 스냅샷
             if (snapshot.length === 0) {
                 // batchSave는 빈 배열에도 false를 반환하므로 호출 생략 (거짓 실패→재시도 루프 방지, saveLogs와 동일 정책)
                 this.log('빈 데이터 — 전체 동기화 생략');
@@ -762,9 +772,12 @@ class SoilSampleManager extends window.BaseSampleManager {
 
     async deleteSample(id, receptionNumber = null) {
         const beforeCount = this.sampleLogs.length;
+        const removed = this.sampleLogs.find(log => String(log.id) === String(id));
         this.sampleLogs = this.sampleLogs.filter(log => String(log.id) !== String(id));
         const deleted = beforeCount - this.sampleLogs.length;
+        const dissolved = this.dissolveTrivialBundles([window.SampleBundle.bundleIdOf(removed)]);
         await this.saveLogs();
+        if (dissolved.length) this.firebaseSaveRecords(dissolved);
         this.filterAndRenderLogs();
         // SLS-1-198: quota로 로컬 기록이 실패했으면 success 토스트가 quota 경고와 모순된다
         if (deleted > 0 && !this._localSaveFailed) {
@@ -802,7 +815,9 @@ class SoilSampleManager extends window.BaseSampleManager {
         const deleteIds = groupLogs.map(log => log.id);
 
         this.sampleLogs = this.sampleLogs.filter(log => log.groupId !== groupId);
+        const dissolved = this.dissolveTrivialBundles(groupLogs.map(l => window.SampleBundle.bundleIdOf(l)));
         await this.saveLogs();
+        if (dissolved.length) this.firebaseSaveRecords(dissolved);
         this.filterAndRenderLogs();
 
         // Firebase에서도 삭제
@@ -822,6 +837,71 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (!this._localSaveFailed) {
             this.showToast(`${groupLogs.length}건이 삭제되었습니다. 접수번호 ${baseReceptionNumber}번으로 재입력할 수 있습니다.`, 'success');
         }
+    }
+
+    /**
+     * 묶음 구성원 삭제 확인 (SLS-1-312). 확인창 두 번으로 세 가지를 고른다:
+     *   1) [확인] 묶음 전체 삭제
+     *   2) [확인] 이 번호만 삭제 — 대표를 지우면 다음 번호가 대표가 된다고 알린다
+     *   취소 두 번 = 아무것도 지우지 않는다
+     * 문구에 번호 뒤 을/를을 붙이지 않는다 — 번호에 따라 조사가 달라진다.
+     */
+    confirmBundleDelete(targetLog, members) {
+        const SB = window.SampleBundle;
+        const label = SB.labelOf(members);
+        const numbers = [...members].sort((a, b) => SB.compareReceptionNumbers(a.receptionNumber, b.receptionNumber))
+            .map(l => l.receptionNumber).join(', ');
+        if (confirm(
+            `한 시료로 묶인 번호(${numbers})가 ${members.length}건 있습니다.\n` +
+            `[확인] 묶음 ${label} 전체 삭제\n` +
+            '[취소] 다음 화면에서 이 번호만 삭제할지 고릅니다'
+        )) {
+            this.deleteBundle(SB.bundleIdOf(targetLog));
+            return;
+        }
+        const rest = members.filter(l => String(l.id) !== String(targetLog.id));
+        const isRep = String(SB.representativeOf(members)?.id) === String(targetLog.id);
+        const nextRep = SB.representativeOf(rest);
+        const repNote = isRep && nextRep
+            ? `\n⚠️ ${targetLog.receptionNumber}번은 이 묶음의 대표번호입니다. 지우면 ${nextRep.receptionNumber}번이 대표가 됩니다.`
+            : '';
+        const dissolveNote = SB.isTrivial(rest) ? '\n남는 번호가 하나뿐이라 묶음이 풀립니다.' : '';
+        if (confirm(`${targetLog.receptionNumber}번만 삭제하시겠습니까?${repNote}${dissolveNote}`)) {
+            this.deleteSample(targetLog.id, targetLog.receptionNumber);
+        }
+    }
+
+    /** 묶음 전체 삭제 — groupId가 아니라 sampleBundleId로 고른다 */
+    async deleteBundle(bundleId) {
+        if (!bundleId) return;
+        const members = window.SampleBundle.membersOf(this.sampleLogs, bundleId);
+        const deleteIds = members.map(l => l.id);
+        const idSet = new Set(deleteIds.map(String));
+        this.sampleLogs = this.sampleLogs.filter(l => !idSet.has(String(l.id)));
+        await this.saveLogs();
+        this.filterAndRenderLogs();
+        this.firebaseDeleteRecords(deleteIds);
+        if (idSet.has(String(this.editingLogId))
+            || (this.editingGroupLogs || []).some(l => idSet.has(String(l.id)))) {
+            this.cancelEditMode();
+        }
+        if (!this._localSaveFailed) this.showToast(`묶음 ${members.length}건이 삭제되었습니다.`, 'success');
+    }
+
+    /**
+     * 본번이 하나만 남은 묶음은 푼다 — 혼자 남은 번호에 「묶음」 표시가 남지 않게.
+     * @param {Array<string>} bundleIds 살펴볼 묶음 (삭제·수정된 레코드가 속했던 것)
+     * @returns {Array<Object>} 풀린(클라우드에 다시 써야 하는) 레코드
+     */
+    dissolveTrivialBundles(bundleIds) {
+        const changed = [];
+        const now = new Date().toISOString();
+        new Set(bundleIds.filter(Boolean)).forEach(bid => {
+            const rest = window.SampleBundle.membersOf(this.sampleLogs, bid);
+            if (rest.length === 0 || !window.SampleBundle.isTrivial(rest)) return;
+            rest.forEach(l => { l.sampleBundleId = ''; l.updatedAt = now; changed.push(l); });
+        });
+        return changed;
     }
 
     // ========================================
@@ -1098,9 +1178,12 @@ class SoilSampleManager extends window.BaseSampleManager {
             gongikOrder: src.gongikOrder || '1',
             gongikBaseYear: src.gongikBaseYear || '',
             basePnu: src.basePnu || '',
-            groupId: crypto.randomUUID(),
-            parcelIndex: 1,
-            totalParcels: 1,
+            // 접수대장 「묶음」 열을 읽은 가져오기만 groupId·묶음·필지 자리를 넘긴다 (SLS-1-312).
+            // 묶인 번호는 한 접수(groupId 하나)이고, 필지 자리가 같으면 그룹 수정이 한 카드로 합친다.
+            groupId: src.groupId || crypto.randomUUID(),
+            sampleBundleId: src.sampleBundleId || '',
+            parcelIndex: src.parcelIndex || 1,
+            totalParcels: src.totalParcels || 1,
             createdAt: nowISO,
             updatedAt: nowISO,
             isComplete: false,
@@ -1174,7 +1257,8 @@ class SoilSampleManager extends window.BaseSampleManager {
             crops: [],
             category: '',
             purpose: '',
-            note: ''
+            note: '',
+            bundleNo: 0 // 묶음 모드에서 나중에 넣은 필지는 「묶음 없음」으로 시작한다 (SLS-1-312)
         };
         this.parcels.push(parcel);
         this.log('생성된 필지 ID:', parcelId, '전체 필지 개수:', this.parcels.length);
@@ -1182,6 +1266,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.renderParcelCard(parcel, this.parcels.length);
         this.updateParcelsData();
         this.updateEmptyParcelsState();
+        this.refreshBundleUI();
     }
 
     removeParcel(parcelId) {
@@ -1191,9 +1276,95 @@ class SoilSampleManager extends window.BaseSampleManager {
             if (el) el.remove();
             this.updateParcelNumbers();
             this.updateParcelsData();
+            this.refreshBundleUI();
         } else {
             alert('최소 1개의 필지가 필요합니다.');
         }
+    }
+
+    // ========================================
+    // 한 시료 묶음 (SLS-1-312)
+    // ========================================
+    // 폼 상태: this.bundleMode('separate'|'bundle') + 필지별 parcel.bundleNo(0 = 묶음 없음).
+    // 저장 때만 sampleBundleId로 바꾼다 — 폼은 id를 모른다.
+
+    resetBundleState() {
+        this.bundleMode = 'separate';
+        this.editingBundleIdsByNo = new Map();
+    }
+
+    /** 단건 수정은 레코드 1건이라 묶음을 고를 수 없다 — 기존 묶음 값은 그대로 보존된다 */
+    isBundleSelectable() {
+        return !this.editingLogId && this.parcels.length >= 2;
+    }
+
+    refreshBundleUI() {
+        if (!this.bundleMode) this.resetBundleState();
+        const selectable = this.isBundleSelectable();
+        if (!selectable && !this.editingLogId) {
+            this.bundleMode = 'separate';
+            this.parcels.forEach(p => { p.bundleNo = 0; });
+        }
+        const box = document.getElementById('sampleBundleBox');
+        if (box) box.hidden = !selectable;
+        document.querySelectorAll('input[name="sampleBundleMode"]').forEach(r => {
+            r.checked = r.value === this.bundleMode;
+        });
+        const isBundle = selectable && this.bundleMode === 'bundle';
+        const hint = document.getElementById('sampleBundleHint');
+        if (hint) hint.hidden = !isBundle;
+        const count = this.parcels.length;
+        this.parcels.forEach(p => {
+            if (!(p.bundleNo > 0) || p.bundleNo > count) p.bundleNo = 0;
+            const sel = document.getElementById(`parcel-bundle-${p.id}`);
+            if (!sel) return;
+            const opts = ['<option value="0">묶음 없음</option>'];
+            for (let n = 1; n <= count; n++) opts.push(`<option value="${n}">묶음 ${n}</option>`);
+            sel.innerHTML = opts.join('');
+            sel.value = String(p.bundleNo || 0);
+            sel.hidden = !isBundle;
+        });
+    }
+
+    setBundleMode(mode) {
+        this.bundleMode = mode === 'bundle' ? 'bundle' : 'separate';
+        // 처음 고르면 모든 필지를 묶음 1로 둔다 — 고른 뒤 필지마다 바꿀 수 있다
+        if (this.bundleMode === 'bundle' && this.parcels.every(p => !(p.bundleNo > 0))) {
+            this.parcels.forEach(p => { p.bundleNo = 1; });
+        }
+        this.refreshBundleUI();
+    }
+
+    /**
+     * 저장할 필지(validParcels) 순서대로 묶음 번호. 묶음 모드가 아니면 전부 0.
+     * @returns {Array<number>}
+     */
+    bundleNosFor(validParcels) {
+        const on = this.bundleMode === 'bundle' && this.isBundleSelectable();
+        return validParcels.map(p => (on && p.bundleNo > 0 ? p.bundleNo : 0));
+    }
+
+    /**
+     * 방금 저장한 레코드에서 필지별 묶음 이름('5~7'). 묶음이 아니면 ''.
+     * @returns {Array<string>} 필지 순서
+     */
+    bundleLabelsByParcel(logs, parcelCount) {
+        const SB = window.SampleBundle;
+        const index = SB.indexBundles(logs);
+        return Array.from({ length: parcelCount }, (_, i) => {
+            const rec = logs.find(l => l.parcelIndex === i + 1 && SB.bundleIdOf(l));
+            return rec ? (index.get(SB.bundleIdOf(rec))?.label || '') : '';
+        });
+    }
+
+    /** 필지가 하나뿐인 묶음이 있으면 막는다 — 조용히 「묶음 없음」으로 바꾸면 고른 것과 저장이 달라진다 */
+    checkBundleSelection(validParcels) {
+        const lonely = window.SampleBundle.singletonBundles(this.bundleNosFor(validParcels));
+        if (lonely.length === 0) return true;
+        this.showToast(
+            `${lonely.map(n => `묶음 ${n}`).join(', ')}에 지번이 1개뿐입니다. ` +
+            '지번을 2개 이상 고르거나 「묶음 없음」으로 바꿔 주세요.', 'warning');
+        return false;
     }
 
     updateEmptyParcelsState() {
@@ -1266,11 +1437,15 @@ class SoilSampleManager extends window.BaseSampleManager {
 
     // 필지 카드 마크업 문자열을 생성한다 (sanitizeHTML 적용 전 원본)
     _buildParcelCardHTML(parcel, parcelNumber) {
+        // 하위필지 입력칸은 옛 하위필지가 있는 필지에서만 보인다 (SLS-1-312).
+        // 한 시료의 여러 지번은 지번마다 번호를 주고 「한 시료로 묶음」으로 표시한다.
+        // 카드를 그릴 때 한 번 정한다 — 수정 중 하위필지를 다 지워도 그 편집 동안은 칸이 남는다.
+        const showSubLots = Array.isArray(parcel.subLots) && parcel.subLots.length > 0;
         return `
             ${this._buildParcelCardHeader(parcel, parcelNumber)}
-            <div class="parcel-form-grid">
+            <div class="parcel-form-grid${showSubLots ? '' : ' no-sublots'}">
                 ${this._buildParcelCardLeftColumn(parcel)}
-                ${this._buildParcelCardRightColumn(parcel, parcelNumber)}
+                ${showSubLots ? this._buildParcelCardRightColumn(parcel, parcelNumber) : ''}
                 <div class="parcel-note-row">
                     <div class="parcel-form-group parcel-note-group">
                         <label for="parcel-note-${parcel.id}">기타주소</label>
@@ -1313,6 +1488,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                         <option value="GAP" ${parcelPurpose === 'GAP' ? 'selected' : ''}>GAP</option>
                         <option value="저탄소" ${parcelPurpose === '저탄소' ? 'selected' : ''}>저탄소</option>
                     </select>
+                    <select class="parcel-bundle-select" data-id="${parcel.id}" id="parcel-bundle-${parcel.id}" aria-label="묶음" hidden></select>
                 </div>
                 <button type="button" class="btn-remove-parcel" data-id="${parcel.id}">삭제</button>
             </div>
@@ -1572,6 +1748,7 @@ class SoilSampleManager extends window.BaseSampleManager {
     bindSubLotAutocomplete(parcelId) {
         const subLotInput = document.querySelector(`.sub-lot-input[data-id="${parcelId}"]`);
         const autocompleteList = document.getElementById(`subLotAutocomplete-${parcelId}`);
+        if (!subLotInput || !autocompleteList) return; // 하위필지 칸이 없는 카드 (SLS-1-312)
         window.AddressAutocomplete.bind(subLotInput, autocompleteList, {
             // null = 정적 데이터 전체 지역 검색 + JUSO API 폴백 활성
             regionKeys: null,
@@ -2097,6 +2274,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 저장 경로 3개가 공유하는 불변식 검사 (SLS-1-223).
         // _submitSingleEdit에만 두었더니 신규 등록·그룹 수정으로 위반 레코드가 계속 만들어졌다.
         if (!this._checkReceptionNamespace(validParcels, formData)) return;
+        // 한 시료 묶음 (SLS-1-312) — 아무것도 바꾸기 전에 검사한다. 단건 수정은 묶음을 고르지 않는다.
+        if (!this.editingLogId && !this.checkBundleSelection(validParcels)) return;
 
         if (this.editingGroupId) return this._submitGroupEdit(validParcels, formData);
         if (this.editingLogId) return this._submitSingleEdit(validParcels, formData);
@@ -2143,10 +2322,10 @@ class SoilSampleManager extends window.BaseSampleManager {
      * 한 필지에 작물이 2개 이상이면 기본번호·기본번호-1·-2 형태로 분할(하위필지는 분할 안 함).
      */
     _buildLogsForParcels(validParcels, opts) {
-        const { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs } = opts;
+        const { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds } = opts;
         const isGroupEdit = !!oldGroupLogs;
         const logs = [];
-        let existingLogIdx = 0; // 그룹 수정 전용: 생성 순서대로 기존 레코드 ID를 매칭(신규에선 미사용)
+        const pickExisting = this._existingLogPicker(validParcels, oldGroupLogs);
         validParcels.forEach((parcel, index) => {
             const num = baseNumber + index;
             const validCrops = parcel.crops.filter(c => c.name.trim());
@@ -2156,25 +2335,51 @@ class SoilSampleManager extends window.BaseSampleManager {
                 validCrops.forEach((crop, cropIndex) => {
                     const baseNum = isFillNumber ? `F${num}` : String(num);
                     const receptionNumber = cropIndex === 0 ? baseNum : `${baseNum}-${cropIndex}`;
-                    const existingLog = isGroupEdit ? oldGroupLogs[existingLogIdx++] : undefined;
+                    const existingLog = pickExisting(parcel);
                     logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
                         receptionNumber, commonData, groupId, index,
                         totalParcels: validParcels.length,
                         crop, cropIndex, cropSplitCount: validCrops.length,
-                        isGroupEdit, existingLog
+                        isGroupEdit, existingLog,
+                        sampleBundleId: bundleIds ? bundleIds[index] : undefined
                     }));
                 });
             } else {
                 const receptionNumber = isFillNumber ? `F${num}` : String(num);
-                const existingLog = isGroupEdit ? oldGroupLogs[existingLogIdx++] : undefined;
+                const existingLog = pickExisting(parcel);
                 logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
                     receptionNumber, commonData, groupId, index,
                     totalParcels: validParcels.length,
-                    isGroupEdit, existingLog
+                    isGroupEdit, existingLog,
+                    sampleBundleId: bundleIds ? bundleIds[index] : undefined
                 }));
             }
         });
         return logs;
+    }
+
+    /**
+     * 그룹 수정에서 새 레코드가 이을 기존 레코드를 고른다. 신규 등록이면 늘 undefined.
+     * 화면에서 연 필지(origLogIds가 있음)는 **그 필지의 레코드만** 잇는다 — 순서로 짝지으면
+     * 필지를 지울 때 뒤 지번이 앞 지번의 id와 검정결과(행 키 = id)를 물려받고, 묶음이면
+     * 흙토람 화면이 그 결과를 묶음 전체에 채운다 (SLS-1-312). 새로 넣은 필지는 새 id를 받는다.
+     * 카드로 연 수정이 아니면(origLogIds도 없음) 예전처럼 순서대로 짝짓는다. 판단을 남은 카드로만
+     * 하면 기존 카드를 모두 지우고 새 카드만 남긴 저장이 순서 짝짓기로 떨어진다.
+     */
+    _existingLogPicker(validParcels, oldGroupLogs) {
+        if (!oldGroupLogs) return () => undefined;
+        if (!this.editingCardsTrackLogs && !validParcels.some(p => Array.isArray(p.origLogIds))) {
+            let idx = 0;
+            return () => oldGroupLogs[idx++];
+        }
+        const byId = new Map(oldGroupLogs.map(l => [String(l.id), l]));
+        const used = new Set();
+        return (parcel) => {
+            const id = (parcel.origLogIds || []).map(String).find(x => byId.has(x) && !used.has(x));
+            if (id === undefined) return undefined;
+            used.add(id);
+            return byId.get(id);
+        };
     }
 
     /**
@@ -2272,12 +2477,13 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         const oldGroupLogs = this.editingGroupLogs;
         const groupId = this.editingGroupId;
+        const bundleIds = this._groupEditBundleIds(validParcels, groupId);
 
         // 기존 그룹 레코드 모두 제거
         this.sampleLogs = this.sampleLogs.filter(l => l.groupId !== groupId);
 
         // 새 레코드 생성 (필지 수 × 작물 수에 맞춰, 기존 ID 보존)
-        const newLogs = this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs });
+        const newLogs = this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds });
 
         newLogs.forEach(log => {
             delete log.addressVerified; // 주소 편집 시 검증 초기화
@@ -2302,8 +2508,15 @@ class SoilSampleManager extends window.BaseSampleManager {
             return;
         }
 
+        // 지운 지번 때문에 접수 밖 번호 하나만 남은 묶음은 푼다 — 삭제 경로들과 같은 규칙 (SLS-1-312).
+        // 확인창 뒤에 한다: 취소하면 접수 밖 레코드까지 되돌릴 방법이 없다.
+        const newIdSet = new Set(newLogs.map(l => String(l.id)));
+        const dissolvedOutside = this.dissolveTrivialBundles(oldGroupLogs.map(l => window.SampleBundle.bundleIdOf(l)))
+            .filter(l => !newIdSet.has(String(l.id)));
+        if (dissolvedOutside.length) this.saveLogs();
+
         if (removedIds.length > 0) this.firebaseDeleteRecords(removedIds);
-        this.firebaseSaveRecords(newLogs);
+        this.firebaseSaveRecords([...newLogs, ...dissolvedOutside]);
         this.cancelEditMode();
         this.filterAndRenderLogs();
         this.validateAndMarkLogs(newLogs).catch(err => // 그룹 수정 후 재검증 (백그라운드)
@@ -2311,6 +2524,31 @@ class SoilSampleManager extends window.BaseSampleManager {
         );
         this.showToast(`${newLogs.length}건의 시료가 수정되었습니다.`, 'success');
         this.switchView('list');
+    }
+
+    /**
+     * 그룹 수정 저장 시 필지별 sampleBundleId (SLS-1-312).
+     *  - 묶음을 고를 수 있으면(필지 2개 이상) 화면 선택 그대로. 되살린 번호는 예전 id를 잇는다.
+     *  - 필지가 1개만 남으면 묶음을 고를 수 없고 묶음 구실도 못 한다 → ''.
+     *    단 그 필지의 원래 id가 이 접수 밖에도 있으면(가져오기·옛 자료) 이 접수가 묶음 전체가
+     *    아니므로 잇는다. 판단은 필지마다 **그 필지의 원래 id**로 한다 — 기존 레코드를 순서로
+     *    짝짓는 _buildLogsForParcels의 existingLog는 필지를 지우면 다른 지번의 것이 된다.
+     * @returns {Array<string>} validParcels 순서
+     */
+    _groupEditBundleIds(validParcels, groupId) {
+        const SB = window.SampleBundle;
+        if (this.isBundleSelectable()) {
+            return SB.resolveBundleIds(this.bundleNosFor(validParcels), this.editingBundleIdsByNo,
+                () => crypto.randomUUID());
+        }
+        const outsideBundles = new Set(this.sampleLogs
+            .filter(l => l.groupId !== groupId)
+            .map(l => SB.bundleIdOf(l))
+            .filter(Boolean));
+        return validParcels.map(p => {
+            const orig = typeof p.origBundleId === 'string' ? p.origBundleId : '';
+            return orig && outsideBundles.has(orig) ? orig : '';
+        });
     }
 
     /**
@@ -2424,8 +2662,11 @@ class SoilSampleManager extends window.BaseSampleManager {
         };
 
         const groupId = crypto.randomUUID();
+        // 묶음마다 다른 id — 묶음 1의 결과가 묶음 2로 넘어가지 않게 한다 (SLS-1-312)
+        const bundleNos = this.bundleNosFor(validParcels);
+        const bundleIds = window.SampleBundle.resolveBundleIds(bundleNos, new Map(), () => crypto.randomUUID());
 
-        const newLogs = this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId });
+        const newLogs = this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, bundleIds });
 
         newLogs.forEach(log => this.sampleLogs.push(log));
         this.persistRecords(newLogs);
@@ -2440,6 +2681,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (this.addressHidden) this.addressHidden.value = '';
 
         // 필지 초기화
+        this.resetBundleState();
         this.parcels = [];
         this.parcelIdCounter = 0;
         if (this.parcelsContainer) this.parcelsContainer.innerHTML = '';
@@ -2453,12 +2695,14 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 등록 결과 모달 표시 (검증 중 상태)
         const resultData = {
             ...newLogs[newLogs.length - 1],
-            parcels: validParcels.map(p => ({
+            parcels: validParcels.map((p, i) => ({
                 lotAddress: p.lotAddress,
                 isMountain: p.isMountain || false,
                 subLots: [...p.subLots],
-                crops: p.crops.map(c => ({ ...c }))
+                crops: p.crops.map(c => ({ ...c })),
+                bundleNo: bundleNos[i] || 0
             })),
+            bundleLabels: this.bundleLabelsByParcel(newLogs, validParcels.length),
             totalRegistered: parcelCount,
             _newLogIds: newLogs.map(l => l.id)
         };
@@ -2495,6 +2739,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.editingLogId = null;
         this.editingGroupId = null;
         this.editingGroupLogs = null;
+        this.editingCardsTrackLogs = false;
 
         if (this.navSubmitBtn) {
             this.navSubmitBtn.title = '접수 등록';
@@ -2523,6 +2768,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (this.addressDetail) this.addressDetail.value = '';
         if (this.addressHidden) this.addressHidden.value = '';
 
+        this.resetBundleState();
         this.parcels = [];
         this.parcelIdCounter = 0;
         if (this.parcelsContainer) this.parcelsContainer.innerHTML = '';
@@ -2535,8 +2781,17 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.cancelEditMode();
     }
 
+    /** 저장하지 않고 떠난 그룹 수정의 상태(묶음 선택 포함)가 남으면 submitForm이 그룹 수정으로 간다 (SLS-1-312) */
+    _clearGroupEditState() {
+        this.editingGroupId = null;
+        this.editingGroupLogs = null;
+        this.editingCardsTrackLogs = false;
+        this.resetBundleState();
+    }
+
     populateFormForEdit(log) {
         this.editingLogId = log.id;
+        this._clearGroupEditState();
 
         this.receptionNumberInput.value = log.receptionNumber || '';
         if (this.dateInput) this.dateInput.value = log.date || '';
@@ -2636,6 +2891,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
 
         this.updateParcelsData();
+        this.refreshBundleUI(); // 단건 수정은 묶음 선택을 숨긴다 — 저장은 기존 sampleBundleId를 그대로 둔다
 
         if (this.navSubmitBtn) {
             this.navSubmitBtn.title = '수정 완료';
@@ -2666,6 +2922,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         this._populateGroupEditParcelCards(groupLogs);
 
         this.updateParcelsData();
+        this.refreshBundleUI();
 
         // 버튼 상태 변경
         if (this.navSubmitBtn) {
@@ -2765,6 +3022,9 @@ class SoilSampleManager extends window.BaseSampleManager {
         // parcelIndex 순서대로 필지 카드 생성
         const sortedParcelIndices = [...parcelMap.keys()].sort((a, b) => a - b);
         const R = window.SoilLogRecord || {};
+        const SB = window.SampleBundle;
+        const parcelBundleIds = [];
+        const parcelLogIds = [];
         sortedParcelIndices.forEach(pIdx => {
             const logsForParcel = parcelMap.get(pIdx);
             // 해당 필지 대표 레코드 — 폴백 권위필드 소스(외부 firstLog=groupLogs[0]와 구분)
@@ -2796,8 +3056,25 @@ class SoilSampleManager extends window.BaseSampleManager {
                 note: parcel.note || ''
             };
             this.parcels.push(newParcel);
+            parcelBundleIds.push(logsForParcel.map(l => SB.bundleIdOf(l)).find(Boolean) || '');
+            parcelLogIds.push([...logsForParcel]
+                .sort((a, b) => SB.compareReceptionNumbers(a.receptionNumber, b.receptionNumber))
+                .map(l => l.id));
             this.renderParcelCard(newParcel, this.parcels.length);
         });
+
+        // 저장된 묶음을 되살린다 (SLS-1-312) — 묶음마다 1, 2 … 번호, 저장 때 예전 id를 잇는다.
+        // origBundleId는 화면이 묶음 번호를 지워도(필지 1개) 남는 원래 값이다 (_groupEditBundleIds).
+        const restored = SB.restoreBundleNos(parcelBundleIds);
+        this.resetBundleState();
+        this.bundleMode = restored.nos.some(n => n > 0) ? 'bundle' : 'separate';
+        this.editingBundleIdsByNo = restored.idsByNo;
+        this.parcels.forEach((p, i) => {
+            p.bundleNo = restored.nos[i] || 0;
+            p.origBundleId = parcelBundleIds[i] || '';
+            p.origLogIds = parcelLogIds[i] || [];
+        });
+        this.editingCardsTrackLogs = true;
 
         // 필지가 하나도 없으면 빈 카드 추가
         if (this.parcels.length === 0) this.addParcel();
@@ -3439,6 +3716,13 @@ class SoilSampleManager extends window.BaseSampleManager {
                 const header = document.createElement('div');
                 header.className = 'parcel-header';
                 header.textContent = `필지 ${idx + 1}`;
+                const bundleLabel = (logData.bundleLabels || [])[idx];
+                if (bundleLabel) {
+                    const badge = document.createElement('span');
+                    badge.className = 'bundle-badge';
+                    badge.textContent = `묶음 ${parcel.bundleNo || ''} · ${bundleLabel}`;
+                    header.appendChild(badge);
+                }
                 parcelDiv.appendChild(header);
                 const addressDiv = document.createElement('div');
                 addressDiv.textContent = parcel.lotAddress;
@@ -3809,6 +4093,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         const fragment = document.createDocumentFragment();
         let prevName = startIndex > 0 ? (this.currentFlatRows[startIndex - 1]?.name || null) : null;
         const columnCount = this._columnSpan();
+        // 묶음 이름은 필터와 무관하게 전체 목록에서 센다 — 검색으로 일부만 보여도 「묶음 5~7」이 맞아야 한다
+        this._bundleIndex = window.SampleBundle.indexBundles(this.sampleLogs);
 
         pageRows.forEach((row) => {
             if (prevName !== null && row.name !== prevName) {
@@ -3977,6 +4263,15 @@ class SoilSampleManager extends window.BaseSampleManager {
         const tdNumber = document.createElement('td');
         tdNumber.className = 'col-num sticky-col';
         tdNumber.textContent = row._displayNumber;
+        const bundle = this._bundleIndex?.get(window.SampleBundle.bundleIdOf(row));
+        if (bundle) {
+            const badge = document.createElement('span');
+            badge.className = 'bundle-badge';
+            badge.textContent = `묶음 ${bundle.label}`;
+            const rep = bundle.representative?.receptionNumber || '';
+            badge.title = `한 시료로 묶음 (${bundle.label}) — 대표번호 ${rep}. 검정결과가 함께 입력됩니다.`;
+            tdNumber.appendChild(badge);
+        }
         tr.appendChild(tdNumber);
 
         // 공익직불제 전용: 차수 편집 셀 (접수번호 다음, gongik-on일 때만 표시)
@@ -4419,9 +4714,22 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     _bindParcelContainerEvents() {
+        // 한 시료 묶음 (SLS-1-312)
+        document.querySelectorAll('input[name="sampleBundleMode"]').forEach(radio => {
+            radio.addEventListener('change', (e) => {
+                if (e.target.checked) this.setBundleMode(e.target.value);
+            });
+        });
+
         // 필지 컨테이너 이벤트 위임
         if (this.parcelsContainer) {
             this.parcelsContainer.addEventListener('click', (e) => this._onParcelContainerClick(e));
+
+            this.parcelsContainer.addEventListener('change', (e) => {
+                if (!e.target.classList.contains('parcel-bundle-select')) return;
+                const parcel = this.parcels.find(p => p.id === e.target.dataset.id);
+                if (parcel) parcel.bundleNo = parseInt(e.target.value, 10) || 0;
+            });
 
             this.parcelsContainer.addEventListener('input', (e) => {
                 if (e.target.classList.contains('lot-address-input')) {
@@ -4618,10 +4926,10 @@ class SoilSampleManager extends window.BaseSampleManager {
             const log = this.sampleLogs.find(l => String(l.id) === id);
             if (log) {
                 const newCompletedStatus = !log.isComplete;
-                const receptionNumber = log.receptionNumber || '';
                 // 본필지+하위필지 연동: 같은 본번(F접두/일반 분리) 그룹 전체를 함께 토글.
                 // 503, 503-1, 503-2 → 같은 그룹 / 503 ↔ F503 → 별개 그룹 (ReceptionGroup SSOT)
-                const relatedLogs = window.ReceptionGroup.findRelatedLogs(this.sampleLogs, receptionNumber);
+                // 한 시료 묶음(SLS-1-312)은 번호가 달라도 함께 — 로그를 넘겨야 묶음까지 본다
+                const relatedLogs = window.ReceptionGroup.findRelatedLogs(this.sampleLogs, log);
                 relatedLogs.forEach(relatedLog => {
                     relatedLog.isComplete = newCompletedStatus;
                     relatedLog.updatedAt = new Date().toISOString();
@@ -4641,6 +4949,13 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (deleteBtn) {
             const id = deleteBtn.dataset.id;
             const targetLog = this.sampleLogs.find(log => String(log.id) === String(id));
+
+            // 한 시료 묶음 (SLS-1-312)은 그룹보다 먼저 묻는다 — 묶음 전체 / 이 번호만 / 취소
+            const bundleMembers = window.SampleBundle.membersOf(this.sampleLogs, window.SampleBundle.bundleIdOf(targetLog));
+            if (targetLog && bundleMembers.length > 1) {
+                this.confirmBundleDelete(targetLog, bundleMembers);
+                return;
+            }
 
             if (targetLog?.groupId) {
                 const groupLogs = this.sampleLogs.filter(log => log.groupId === targetLog.groupId);
@@ -4936,9 +5251,14 @@ class SoilSampleManager extends window.BaseSampleManager {
                 const selectedIds = this.getSelectedIds();
                 if (selectedIds.length === 0) { alert('삭제할 항목을 선택해주세요.'); return; }
                 if (!confirm(`선택한 ${selectedIds.length}건을 삭제하시겠습니까?\n삭제 후 복구할 수 없습니다.`)) return;
+                const removedBundles = this.sampleLogs
+                    .filter(log => selectedIds.includes(String(log.id)))
+                    .map(log => window.SampleBundle.bundleIdOf(log));
                 this.sampleLogs = this.sampleLogs.filter(log => !selectedIds.includes(String(log.id)));
+                const dissolved = this.dissolveTrivialBundles(removedBundles);
                 this.saveLogs();
                 this.firebaseDeleteRecords(selectedIds);
+                if (dissolved.length) this.firebaseSaveRecords(dissolved);
                 this.filterAndRenderLogs();
                 if (this.selectAllCheckbox) { this.selectAllCheckbox.checked = false; this.selectAllCheckbox.indeterminate = false; }
                 if (selectedIds.map(String).includes(String(this.editingLogId))) this.cancelEditMode();
@@ -5343,6 +5663,10 @@ class SoilSampleManager extends window.BaseSampleManager {
             return 0;
         });
         const excelData = [];
+        // 「묶음」 열 (SLS-1-312): 묶음 이름('5~7')을 적는다. 가져오기는 같은 값끼리 다시 묶는다.
+        // 이름은 내보내는 행이 아니라 **전체 목록**에서 센다 — 일부만 선택해도 묶음 전체 이름이 나온다.
+        const bundleIndex = window.SampleBundle.indexBundles(this.sampleLogs);
+        const bundleCell = (log) => bundleIndex.get(window.SampleBundle.bundleIdOf(log))?.label || '';
 
         reversedLogs.forEach(log => {
             const addressParts = parseAddressParts(log.addressRoad || log.address || '');
@@ -5362,7 +5686,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                         '전체주소': fullAddress, '필지 주소': excelLotAddress, '작물': cropsDisplay,
                         '면적(m²)': totalArea > 0 ? totalArea : '-', '수령 방법': log.receptionMethod || '-',
                         '비고': log.note || '-', '완료여부': log.isComplete ? '완료' : '미완료',
-                        '등록일시': log.createdAt ? new Date(log.createdAt).toLocaleString('ko-KR') : '-'
+                        '등록일시': log.createdAt ? new Date(log.createdAt).toLocaleString('ko-KR') : '-',
+                        '묶음': bundleCell(log)
                     });
                     if (parcel.subLots && parcel.subLots.length > 0) {
                         parcel.subLots.forEach((subLot, sIdx) => {
@@ -5381,7 +5706,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                                 '면적(m²)': subLotTotalArea > 0 ? subLotTotalArea : '-',
                                 '수령 방법': log.receptionMethod || '-', '비고': log.note || '-',
                                 '완료여부': log.isComplete ? '완료' : '미완료',
-                                '등록일시': log.createdAt ? new Date(log.createdAt).toLocaleString('ko-KR') : '-'
+                                '등록일시': log.createdAt ? new Date(log.createdAt).toLocaleString('ko-KR') : '-',
+                                '묶음': bundleCell(log)
                             });
                         });
                     }
@@ -5397,7 +5723,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                     '작물': log.cropsDisplay || '-', '면적(m²)': log.area || '-',
                     '수령 방법': log.receptionMethod || '-', '비고': log.note || '-',
                     '완료여부': log.isComplete ? '완료' : '미완료',
-                    '등록일시': log.createdAt ? new Date(log.createdAt).toLocaleString('ko-KR') : '-'
+                    '등록일시': log.createdAt ? new Date(log.createdAt).toLocaleString('ko-KR') : '-',
+                    '묶음': bundleCell(log)
                 });
             }
         });
@@ -5425,7 +5752,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         const EXPORT_COLS = [
             { wch: 14 }, { wch: 12 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 15 },
             { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 25 }, { wch: 30 }, { wch: 15 },
-            { wch: 10 }, { wch: 10 }, { wch: 20 }, { wch: 8 }, { wch: 18 }
+            { wch: 10 }, { wch: 10 }, { wch: 20 }, { wch: 8 }, { wch: 18 }, { wch: 10 } // 묶음 — 끝에 붙여 기존 열 위치 유지
         ];
         const wb = XLSX.utils.book_new();
         const usedSheetNames = new Set();
@@ -5479,8 +5806,12 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (this.currentRegistrationData.parcels && this.currentRegistrationData.parcels.length > 0) {
             excelData.push({ '항목': '', '내용': '' });
             excelData.push({ '항목': '=== 필지 정보 ===', '내용': '' });
+            const bundleLabels = this.currentRegistrationData.bundleLabels || [];
             this.currentRegistrationData.parcels.forEach((parcel, idx) => {
                 excelData.push({ '항목': `필지 ${idx + 1}`, '내용': parcel.lotAddress });
+                if (bundleLabels[idx]) {
+                    excelData.push({ '항목': '  묶음', '내용': `묶음 ${parcel.bundleNo || ''} (${bundleLabels[idx]}) — 검정결과 함께` });
+                }
                 if (parcel.subLots && parcel.subLots.length > 0) {
                     excelData.push({ '항목': '  하위 필지', '내용': parcel.subLots.map(s => typeof s === 'string' ? s : s.lotAddress).join(', ') });
                 }

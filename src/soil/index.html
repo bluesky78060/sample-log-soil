@@ -321,6 +321,19 @@
                                     <span class="info-icon">💡</span>
                                     <span>같은 필지에 여러 시료 접수 가능 (기타주소로 구분)</span>
                                 </div>
+                                <!-- 한 시료 묶음 (SLS-1-312): 필지가 2개 이상인 신규·그룹 수정에서만 보인다 -->
+                                <fieldset id="sampleBundleBox" class="sample-bundle-box" hidden>
+                                    <legend class="sample-bundle-title">이 필지들은</legend>
+                                    <label class="sample-bundle-option">
+                                        <input type="radio" name="sampleBundleMode" value="separate" checked>
+                                        <span><strong>지번마다 다른 시료</strong> <span class="sample-bundle-sub">(검정결과 따로)</span></span>
+                                    </label>
+                                    <label class="sample-bundle-option">
+                                        <input type="radio" name="sampleBundleMode" value="bundle">
+                                        <span><strong>한 시료로 묶음</strong> <span class="sample-bundle-sub">(같은 묶음은 검정결과 함께)</span></span>
+                                    </label>
+                                    <p id="sampleBundleHint" class="sample-bundle-hint" hidden>필지마다 묶음을 고르세요. 묶음마다 지번이 2개 이상이어야 합니다.</p>
+                                </fieldset>
                                 <div id="parcelsContainer" class="parcels-list">
                                     <!-- 필지가 동적으로 추가됩니다 -->
                                 </div>

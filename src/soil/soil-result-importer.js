@@ -139,6 +139,9 @@
         //    둘 다 부분 포함이라 길이가 승부를 가르는데 '지구분'(3자)이 '구분'(2자)을 이긴다.
         { key: 'landClass1',      label: '경지구분1차', optional: true,
           auto: ['경지구분', '경지구분1차', '경지구분1', '지구분', '경지1차', 'landclass1'] },
+        // 한 시료 묶음 (SLS-1-312) — 접수대장 내보내기의 「묶음」 열. 같은 값끼리 다시 묶는다
+        { key: 'sampleBundle',    label: '묶음', optional: true,
+          auto: ['묶음', '시료묶음', '묶음번호'] },
         { key: 'date',            label: '접수일자', optional: true, gongik: true,
           auto: ['접수일자', '접수일', '접수날짜', '조사일자', '조사일', '분석의뢰일', '의뢰일', '의뢰일자', '신청일', '신청일자', '채취일', '채취일자', '시료채취일', '채취년월일', '채취연월일', '시료채취년월일', '등록일', '등록일자', '일자', '날짜', 'date', 'regdate', 'recvdate'] },
     ];
@@ -764,6 +767,7 @@
             addressDetail: get('addressDetail'),
             businessRegNo: get('businessRegNo'),
             date: get('date'),
+            sampleBundle: get('sampleBundle'),
             landClass1: cls.value,
             gongikOrder: ord.value,
         };
@@ -1010,12 +1014,77 @@
             }
         });
 
+        const { bundles, dropped } = resolveImportBundles(items);
+        if (bundles > 0) stats.bundles = bundles;
+
         // 실제 등록될 건수 = new + (덮어쓰기 정책의 dup)
         const willImport = items.filter(it =>
             it.status === 'new' || (it.status === 'dup' && !it.skip)
         ).length;
 
-        return { items, stats, willImport, landClass1, addrLookup };
+        return { items, stats, willImport, landClass1, addrLookup, droppedBundles: dropped };
+    }
+
+    /** 저장되는 미리보기 항목인가 (_commit과 같은 기준) */
+    const isSavedItem = (it) => it.status === 'new' || (it.status === 'dup' && !it.skip);
+
+    /**
+     * 「묶음」 칸이 같은 저장 행끼리 묶는다 (SLS-1-312). 묶인 행에 `bundleKey`를 단다.
+     * 본번이 2개 미만인 묶음(일부만 내보낸 대장 등)은 묶지 않고 `dropped`로 알린다 —
+     * 혼자 남은 번호에 묶음 표시만 남으면 결과 복사 대상이 없는데도 묶음처럼 보인다.
+     * 경지구분도 키에 넣는다 — 접수번호는 경지구분마다 따로 매겨져 표시(`5~6`)가 겹칠 수 있고,
+     * 묶음은 경지구분이 같아야 한다.
+     * @param {Array<Object>} items computePreview의 항목
+     * @returns {{bundles: number, dropped: Array<string>}}
+     */
+    function resolveImportBundles(items) {
+        const byCell = new Map();
+        for (const it of items) {
+            delete it.bundleKey;
+            if (!isSavedItem(it)) continue;
+            const cell = String(it.rec?.sampleBundle ?? '').trim();
+            if (!cell) continue;
+            const key = `${it.rec?.landClass1 || ''}\u0001${cell}`;
+            if (!byCell.has(key)) byCell.set(key, { cell, list: [] });
+            byCell.get(key).list.push(it);
+        }
+        let bundles = 0;
+        const dropped = [];
+        for (const [key, { cell, list }] of byCell) {
+            const bases = new Set(list.map(it => String(it.display ?? '').split('-')[0]));
+            if (bases.size < 2) { if (!dropped.includes(cell)) dropped.push(cell); continue; }
+            list.forEach(it => { it.bundleKey = key; });
+            bundles++;
+        }
+        return { bundles, dropped };
+    }
+
+    /**
+     * 묶인 저장 항목 → { root, parcelIndex, totalParcels }. 묶음 하나가 한 접수(groupId 하나)다 —
+     * 묶음은 한 번의 접수 안에서만 쓴다. parcelIndex는 묶음 안의 본번 순서다(5, 5-1 → 1 · 6 → 2).
+     * 이 저장소의 가져오기는 서브넘버 그룹을 만들지 않으므로 묶음만 본다. 묶이지 않은 항목은 키가 없다.
+     * @param {Array<Object>} items
+     * @returns {Map<Object, {root: string, parcelIndex: number, totalParcels: number}>}
+     */
+    function planImportGroups(items) {
+        const basesByRoot = new Map();
+        const saved = items.filter(it => isSavedItem(it) && it.bundleKey);
+        for (const it of saved) {
+            if (!basesByRoot.has(it.bundleKey)) basesByRoot.set(it.bundleKey, new Set());
+            basesByRoot.get(it.bundleKey).add(String(it.display ?? '').split('-')[0]);
+        }
+        const byNumber = (a, b) => {
+            const na = parseInt(String(a).replace(/^F/, ''), 10);
+            const nb = parseInt(String(b).replace(/^F/, ''), 10);
+            return (Number.isNaN(na) || Number.isNaN(nb)) ? String(a).localeCompare(String(b)) : na - nb;
+        };
+        const plan = new Map();
+        for (const it of saved) {
+            const bases = [...basesByRoot.get(it.bundleKey)].sort(byNumber);
+            const base = String(it.display ?? '').split('-')[0];
+            plan.set(it, { root: it.bundleKey, parcelIndex: bases.indexOf(base) + 1, totalParcels: bases.length });
+        }
+        return plan;
     }
 
     function escapeHtml(s) {
@@ -2023,6 +2092,7 @@
 
             summary.innerHTML =
                 `<span class="sri-pill new">✅ 신규 ${p.stats.new}</span>` +
+                (p.stats.bundles > 0 ? `<span class="sri-pill new">🧺 묶음 ${p.stats.bundles}</span>` : '') +
                 `<span class="sri-pill dup">⚠️ 중복 ${p.stats.dup}</span>` +
                 `<span class="sri-pill err">⛔ 오류 ${p.stats.err}</span>`;
 
@@ -2098,7 +2168,12 @@
                     .filter(it => it.status !== 'err')
                     .map(it => it.rec?.landClass1 || p.landClass1))];
                 const clsText = classes.length > 1 ? `${classes.join(' · ')} (행별)` : (classes[0] || p.landClass1);
-                note.textContent = `총 ${p.stats.total}건 중 ${p.willImport}건이 [${clsText}]으로 등록됩니다${addrNote}`;
+                // 묶음 이름 뒤에 조사를 붙이지 않는다 — 이름에 따라 은/는이 달라진다
+                const dropped = p.droppedBundles || [];
+                const bundleNote = dropped.length > 0
+                    ? ` · 번호가 하나뿐이라 묶지 않는 묶음: ${dropped.map(d => `「${d}」`).join(', ')}`
+                    : '';
+                note.textContent = `총 ${p.stats.total}건 중 ${p.willImport}건이 [${clsText}]으로 등록됩니다${addrNote}${bundleNote}`;
             }
         }
 
@@ -2114,6 +2189,15 @@
                 return;
             }
 
+            // 묶음 하나 = 한 접수(groupId) + 묶음 id 하나 (SLS-1-312)
+            const plan = planImportGroups(p.items);
+            const idsByKey = new Map();
+            const idFor = (prefix, key) => {
+                const k = `${prefix}\u0000${key}`;
+                if (!idsByKey.has(k)) idsByKey.set(k, crypto.randomUUID());
+                return idsByKey.get(k);
+            };
+
             let applied = 0, failed = 0;
             for (const it of p.items) {
                 if (it.status === 'err') continue;
@@ -2122,6 +2206,15 @@
                     const rec = { ...it.rec };
                     // 자동부여 행은 receptionNumber 생략 → 매니저가 부여
                     if (it.auto) delete rec.receptionNumber;
+                    delete rec.sampleBundle;
+                    const slot = plan.get(it);
+                    if (slot) {
+                        rec.groupId = idFor('g', slot.root);
+                        rec.sampleBundleId = idFor('b', slot.root);
+                        // 그룹 수정은 parcelIndex로 필지 카드를 나눈다 — 묶인 다른 번호가 한 카드로 합쳐지지 않게
+                        rec.parcelIndex = slot.parcelIndex;
+                        rec.totalParcels = slot.totalParcels;
+                    }
                     mgr.addImportedRecord(rec);
                     applied++;
                 } catch (err) {
@@ -2356,6 +2449,8 @@
         normalizeHeader, scoreFieldHeader, computeAutoMapping, auditDuplicateKeywords,
         // 접수번호 채번 (SLS-1-222) — 성토/일반 시퀀스 분리가 여기서 결정된다
         collectExistingNumbers, collectLiteralNumbers, computePreview,
+        // 한 시료 묶음 (SLS-1-312)
+        resolveImportBundles, planImportGroups,
         // 서식 생성 (SLS-1-225) — DOM·다운로드 부작용 없음
         detectHeaderRow, isSampleRow, mergeHeaderRows, isTwoRowHeader, refineMappingByValues,
         resolveLandClass1, canonLandClass1, LAND_CLASS1_OPTIONS, LAND_CLASS1_ALIASES,

@@ -152,6 +152,8 @@
          * @param {() => Object} cfg.getTestResults          - 현재 결과 객체
          * @param {(rowKey:string, field:string, value:any) => void} cfg.applyResult
          * @param {(rowKey:string, field:string, value:any) => void} cfg.syncToSiblings
+         * @param {(row:Object) => Array} [cfg.getSiblingRows]  - 저장 시 함께 바뀌는 행 (SLS-1-312)
+         * @param {(row:Object) => string} [cfg.bundleOf]       - 행의 묶음 id, 아니면 ''
          * @param {() => void} cfg.saveTestResults
          * @param {() => void} [cfg.rerender]                - 저장 후 화면 재렌더 콜백
          * @param {Object} [cfg.headerAliases]               - 헤더 별칭 추가/덮어쓰기 (SLS-1-205)
@@ -1020,8 +1022,13 @@
                         }
                     }
 
-                    const oldValue = (testResults[target.key] || {})[field] ?? '';
-                    const hasConflict = (oldValue !== '' && oldValue != null && String(oldValue) !== value);
+                    // 저장하면 함께 바뀌는 행(같은 본번·같은 묶음)의 기존 값도 본다 (SLS-1-312).
+                    // 대상 행만 보면 「빈 칸만 채우기」에서도 복사가 묶인 행의 값을 덮는다.
+                    const ownOld = (testResults[target.key] || {})[field] ?? '';
+                    const mateOld = (this.cfg.getSiblingRows?.(target) || [])
+                        .map(r => (testResults[r.key] || {})[field]).find(v => v != null && v !== '' && String(v) !== value);
+                    const oldValue = (ownOld !== '' && ownOld != null) ? ownOld : (mateOld ?? '');
+                    const hasConflict = (oldValue !== '' && oldValue != null && String(oldValue) !== value) || mateOld !== undefined;
 
                     let willApply = true;
                     if (hasConflict) {
@@ -1054,11 +1061,46 @@
                         hasConflict,
                         willApply,
                         rangeWarning,
+                        bundleId: this.cfg.bundleOf?.(target) || '',
                     });
                 }
             });
 
+            this._markBundleConflicts(result);
+
             this._state.preview = result;
+        }
+
+        /**
+         * 한 시료 묶음 안에서 번호마다 값이 다르면 그 칸은 저장하지 않는다 (SLS-1-312).
+         * 그대로 두면 복사 때문에 뒤 행의 값이 앞 행을 조용히 덮는다. 어느 값이 맞는지는 사람이 정한다.
+         */
+        _markBundleConflicts(result) {
+            const byBundleField = new Map();
+            for (const m of result.matched) {
+                if (!m.bundleId) continue;
+                const k = `${m.bundleId}\u0000${m.field}`;
+                if (!byBundleField.has(k)) byBundleField.set(k, []);
+                byBundleField.get(k).push(m);
+            }
+            const fieldLabels = this.cfg.fieldLabels || {};
+            const bundleConflictMsgs = [];
+            for (const list of byBundleField.values()) {
+                if (new Set(list.map(m => m.newValue)).size < 2) continue;
+                for (const m of list) {
+                    if (m.willApply) result.stats.matchedCells--;
+                    m.willApply = false;
+                    m.bundleConflict = true;
+                }
+                result.stats.bundleConflicts = (result.stats.bundleConflicts || 0) + 1;
+                const f = list[0].field;
+                bundleConflictMsgs.push(`${fieldLabels[f] || f}(${list.map(m => `${m.sampleNumber}: ${m.newValue}`).join(', ')})`);
+            }
+            if (bundleConflictMsgs.length > 0) {
+                const head = bundleConflictMsgs.slice(0, 3).join(' · ');
+                const tail = bundleConflictMsgs.length > 3 ? ` … 외 ${bundleConflictMsgs.length - 3}건` : '';
+                result.warnings.push(`⚠️ 한 시료로 묶인 번호의 값이 서로 달라 저장하지 않습니다: ${head}${tail}`);
+            }
         }
 
         // ============================================================
@@ -1150,6 +1192,10 @@
                     if (m.hasConflict) {
                         cls.push('is-conflict');
                         tip.push(`기존값 ${m.oldValue} → ${m.newValue}`);
+                    }
+                    if (m.bundleConflict) {
+                        cls.push('is-conflict');
+                        tip.push('묶인 번호끼리 값이 다름');
                     }
                     if (m.rangeWarning) { cls.push('is-warn'); tip.push(m.rangeWarning); }
                     // 🚨 색만으로 구분하지 않는다 — 건너뜀은 취소선이 함께 붙는다

@@ -4,7 +4,7 @@
  * submitForm의 4개 분기(그룹수정/신규 × 작물분할/단일)에 거의 동일하게 중복되던
  * 레코드 객체 리터럴을 단일화한다. 모드별 차이는 opts로 흡수해 동작을 그대로 보존:
  *   - isGroupEdit=true  : 그룹 수정 — existingLog에서 id/createdAt/isComplete/
- *                         businessRegNo/gongikOrder/gongikBaseYear/basePnu 보존
+ *                         businessRegNo/gongikOrder/gongikBaseYear/basePnu/mailDate 보존
  *   - isGroupEdit=false : 신규 등록 — gongik/createdAt 등은 호출측 commonData에 포함
  *   - crop 지정         : 한 필지 다중작물 분할 모드(작물별 1건, subLots 미복제)
  *   - crop 미지정       : 필지 단위 1건(작물 전체 합산)
@@ -37,6 +37,12 @@
      * @param {string} [opts.sampleBundleId] - 한 시료 묶음 id ('' = 묶음 아님, 그룹 수정에서 undefined = 기존 값 유지)
      * @returns {Object} 시료 로그 레코드
      */
+    /** 화면 상태(그룹 수정의 origLogId)를 뺀 작물 사본 */
+    function plainCrop(crop) {
+        const { origLogId, ...rest } = crop; // eslint-disable-line no-unused-vars
+        return rest;
+    }
+
     function buildSoilLogRecord(parcel, opts) {
         const o = opts || {};
         const common = o.commonData || {};
@@ -70,7 +76,7 @@
                 //    흙토람에도 그 지번이 안 올라갔다.
                 //    형제 레코드(503-1…)에는 붙이지 않는다 — 같은 지번이 두 번 나간다.
                 subLots: (isSplit && o.cropIndex !== 0) ? [] : [...parcel.subLots],
-                crops: isSplit ? [{ ...crop }] : parcel.crops.map(c => ({ ...c })),
+                crops: isSplit ? [plainCrop(crop)] : parcel.crops.map(plainCrop),
                 category: parcel.category || '',
                 purpose: parcel.purpose || '',
                 note: parcel.note || ''
@@ -99,6 +105,8 @@
             rec.gongikOrder = (existingLog && existingLog.gongikOrder) || '1';
             rec.gongikBaseYear = (existingLog && existingLog.gongikBaseYear) || '';
             rec.basePnu = (existingLog && existingLog.basePnu) || '';
+            // 폼에 칸이 없는 값 — 목록 일괄 지정으로만 들어온다 (SLS-1-312 후속)
+            if (existingLog && existingLog.mailDate) rec.mailDate = existingLog.mailDate;
         }
 
         return rec;

@@ -70,12 +70,14 @@ test.describe('접수대장 시트 분리 (SLS-1-199)', () => {
         expect(out.error).toBeUndefined();
         expect(out.sheetNames[0]).toBe('시료접수대장');
         expect(out.sheets['시료접수대장'].count).toBe(2);
-        // 열 너비 19개가 기존과 동일하게 유지되는지 (코드리뷰 MINOR-3 — EXPORT_COLS 복사 포함 고정)
-        expect(out.sheets['시료접수대장'].cols).toHaveLength(19);
+        // 열 너비 20개(SLS-1-312에서 맨 끝에 '묶음' 추가) — 앞 19개는 기존과 동일 (코드리뷰 MINOR-3 — EXPORT_COLS 복사 포함 고정)
+        expect(out.sheets['시료접수대장'].cols).toHaveLength(20);
         expect(out.sheets['시료접수대장'].cols[12]).toEqual({ wch: 30 });
+        expect(out.sheets['시료접수대장'].headers.at(-1)).toBe('묶음');
+        expect(out.sheets['시료접수대장'].cols[19]).toEqual({ wch: 10 });
         // 구분별 시트도 동일한 열 구성·너비
         expect(out.sheets['농가의뢰'].headers).toEqual(out.sheets['시료접수대장'].headers);
-        expect(out.sheets['농가의뢰'].cols).toHaveLength(19);
+        expect(out.sheets['농가의뢰'].cols).toHaveLength(20);
     });
 
     test('경지구분1차별 시트가 생성되고 각 시트에 해당 행만 담긴다', async ({ page }) => {

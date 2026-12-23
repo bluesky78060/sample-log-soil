@@ -22,6 +22,7 @@ beforeAll(async () => {
     globalThis.escapeHTML = window.escapeHTML
     // 폴백 헬퍼(window.SoilLogRecord)
     await import('../../src/soil/soil-log-record.js')
+    await import('../../src/soil/sample-bundle.js') // 한 시료 묶음 (SLS-1-312) — 런타임 entry와 같이 먼저 싣는다
     await import('../../src/soil/soil-script.js')
 })
 

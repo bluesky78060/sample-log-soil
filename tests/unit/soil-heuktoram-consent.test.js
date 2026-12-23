@@ -14,6 +14,7 @@ beforeAll(async () => {
     globalThis.escapeHTML = window.escapeHTML
     await import('../../src/soil/soil-log-record.js')
     await import('../../src/soil/reception-number.js')
+    await import('../../src/soil/sample-bundle.js') // 한 시료 묶음 (SLS-1-312) — 런타임 entry와 같이 먼저 싣는다
     await import('../../src/soil/soil-script.js')
 })
 
@@ -160,14 +161,15 @@ describe('저장 — 세 경로', () => {
         m.populateFormForGroupEdit(old)
         expect(checked()).toBe('N')
         m.receptionNumberInput.value = '701'
-        m._submitGroupEdit([parcel(), parcel({ id: 'p2', lotAddress: '내성리 200' })], formData(m))
+        // 화면의 필지 카드처럼 원래 레코드를 단다 — 그룹 수정은 카드가 가리키는 레코드만 잇는다 (SLS-1-312)
+        m._submitGroupEdit([parcel({ origLogIds: ['g1'] }), parcel({ id: 'p2', lotAddress: '내성리 200', origLogIds: ['g2'] })], formData(m))
         expect(m.sampleLogs.map(l => [l.id, l.heuktoramOptionalConsent])).toEqual([['g1', 'N'], ['g2', 'N']])
 
         const now = m.sampleLogs.map(l => ({ ...l }))
         m.populateFormForGroupEdit(now)
         choose('Y')
         m.receptionNumberInput.value = '701'
-        m._submitGroupEdit([parcel(), parcel({ id: 'p2', lotAddress: '내성리 200' })], formData(m))
+        m._submitGroupEdit([parcel({ origLogIds: ['g1'] }), parcel({ id: 'p2', lotAddress: '내성리 200', origLogIds: ['g2'] })], formData(m))
         expect(m.sampleLogs.map(l => l.heuktoramOptionalConsent)).toEqual(['Y', 'Y'])
     })
 

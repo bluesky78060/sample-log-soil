@@ -1202,3 +1202,68 @@ select#landClass1Tab.landclass1-tab.has-filter {
     font-size: 0.75rem;
     color: var(--gray-500);
 }
+
+/* ========================================
+   한 시료 묶음 (SLS-1-312)
+   ======================================== */
+.sample-bundle-box {
+    margin: 0 0 0.75rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--gray-200);
+    border-radius: var(--radius-sm);
+    background: var(--gray-50);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    align-items: center;
+}
+.sample-bundle-box[hidden] { display: none; }
+.sample-bundle-title {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--gray-700);
+    padding: 0;
+    float: left;
+    margin-right: 0.25rem;
+}
+.sample-bundle-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+    cursor: pointer;
+}
+.sample-bundle-sub,
+.sample-bundle-hint {
+    font-size: 0.75rem;
+    color: var(--gray-500);
+}
+.sample-bundle-hint { flex-basis: 100%; margin: 0; }
+.parcel-bundle-select {
+    padding: 0.175rem 0.4rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    border: 1px solid var(--soil-primary);
+    border-radius: var(--radius-sm);
+    background: var(--primary-light);
+    color: var(--soil-primary-dark);
+}
+.parcel-bundle-select[hidden] { display: none; }
+/* 하위필지 입력칸이 없는 카드(새 접수)는 왼쪽 열이 전체 폭을 쓴다 */
+.parcel-form-grid.no-sublots { grid-template-columns: 1fr; }
+.parcel-form-grid.no-sublots .parcel-left-column { border-right: none; padding-right: 0; }
+.bundle-badge {
+    display: inline-block;
+    margin-left: 0.25rem;
+    padding: 0 0.3rem;
+    font-size: 0.625rem;
+    font-weight: 600;
+    line-height: 1.4;
+    border-radius: 0.25rem;
+    background: var(--primary-light);
+    color: var(--soil-primary-dark);
+    white-space: nowrap;
+    vertical-align: middle;
+}
+[data-theme="dark"] .parcel-bundle-select,
+[data-theme="dark"] .bundle-badge { color: var(--soil-primary); }

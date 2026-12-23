@@ -633,3 +633,15 @@
 }
 
 /* 결과 가져오기 모달 스타일은 src/shared/result-importer.css로 이동 (SLS-1-205) */
+
+/* 한 시료 묶음 (SLS-1-312) — 번호 옆 작은 표시 */
+.col-num.is-bundled::after {
+    content: '묶음';
+    margin-left: 0.25rem;
+    padding: 0 0.25rem;
+    font-size: 0.625rem;
+    font-weight: 600;
+    border-radius: 0.25rem;
+    background: var(--primary-light, #dbeafe);
+    color: var(--soil-primary-dark, #15803d);
+}

@@ -166,3 +166,20 @@ describe('흙토람 선택 동의 — commonData 전파 (SLS-1-304)', () => {
         expect(r).toHaveProperty('heuktoramOptionalConsent', 'N')
     })
 })
+
+describe('buildSoilLogRecord — 작물 레코드 잇기 (SLS-1-312 후속)', () => {
+    it('그룹 수정은 우편발송일자를 잇는다 (폼에 칸이 없다)', () => {
+        const opts = { receptionNumber: '5', commonData: commonGroup, groupId: 'g1', index: 0, totalParcels: 1, isGroupEdit: true }
+        expect(build(parcel(), { ...opts, existingLog: { id: 'old', mailDate: '2026-04-01' } }).mailDate).toBe('2026-04-01')
+        expect(build(parcel(), { ...opts, existingLog: undefined })).not.toHaveProperty('mailDate')
+    })
+    it('작물이 들고 온 origLogId는 저장 레코드에 남지 않는다', () => {
+        const p = parcel({ crops: [{ name: '벼', area: '1000', origLogId: 'a' }, { name: '콩', area: '500', origLogId: 'b' }] })
+        const whole = build(p, { receptionNumber: '5', commonData: commonGroup, groupId: 'g1', index: 0, totalParcels: 1, isGroupEdit: true })
+        const split = build(p, { receptionNumber: '5-1', commonData: commonGroup, groupId: 'g1', index: 0, totalParcels: 1,
+            crop: p.crops[1], cropIndex: 1, isGroupEdit: true })
+        expect(whole.parcels[0].crops).toEqual([{ name: '벼', area: '1000' }, { name: '콩', area: '500' }])
+        expect(split.parcels[0].crops).toEqual([{ name: '콩', area: '500' }])
+        expect(p.crops[1].origLogId).toBe('b') // 화면 상태는 그대로
+    })
+})

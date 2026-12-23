@@ -156,12 +156,12 @@ describe('populateFormForGroupEdit — 그룹(동일 baseNumber) 레코드', () 
         expect(m.parcels[0].category).toBe('논')
         expect(m.parcels[0].purpose).toBe('유기')
         expect(m.parcels[0].lotAddress).toBe('필지1 주소')
-        expect(m.parcels[0].crops).toEqual([{ name: '벼', area: '100' }])
+        expect(m.parcels[0].crops).toEqual([{ name: '벼', area: '100', origLogId: '21' }])
 
         expect(m.parcels[1].category).toBe('밭')
         expect(m.parcels[1].purpose).toBe('GAP')
         expect(m.parcels[1].lotAddress).toBe('필지2 주소')
-        expect(m.parcels[1].crops).toEqual([{ name: '콩', area: '200' }])
+        expect(m.parcels[1].crops).toEqual([{ name: '콩', area: '200', origLogId: '22' }])
     })
 
     it('SLS-1-164 회귀: parcels[0]이 빈 stub이면 최상위 레코드값으로 폴백(소실 방지)', () => {
@@ -188,13 +188,13 @@ describe('populateFormForGroupEdit — 그룹(동일 baseNumber) 레코드', () 
         expect(p0.category).toBe('과수')
         expect(p0.purpose).toBe('판매')
         expect(p0.lotAddress).toBe('과수원 주소')
-        expect(p0.crops).toEqual([{ name: '사과', area: '300' }])
+        expect(p0.crops).toEqual([{ name: '사과', area: '300', origLogId: '31' }])
 
         const p1 = m.parcels[1]
         expect(p1.category).toBe('밭')
         expect(p1.purpose).toBe('자가소비')
         expect(p1.lotAddress).toBe('밭 주소')
-        expect(p1.crops).toEqual([{ name: '배추', area: '150' }])
+        expect(p1.crops).toEqual([{ name: '배추', area: '150', origLogId: '32' }])
     })
 
     it('parcels 필드 자체가 없는(undefined) 멤버도 stub 합성으로 카드 누락 없이 폴백', () => {
@@ -213,6 +213,6 @@ describe('populateFormForGroupEdit — 그룹(동일 baseNumber) 레코드', () 
         expect(p.category).toBe('성토')
         expect(p.purpose).toBe('판매')
         expect(p.lotAddress).toBe('성토 주소')
-        expect(p.crops).toEqual([{ name: '벼', area: '500' }])
+        expect(p.crops).toEqual([{ name: '벼', area: '500', origLogId: '41' }])
     })
 })

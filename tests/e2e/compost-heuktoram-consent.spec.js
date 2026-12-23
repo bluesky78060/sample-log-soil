@@ -141,9 +141,10 @@ test.describe('검정결과 흙토람 내보내기 실제 산출물 — 42열 (S
         { ...base, id: 'c1', receptionNumber: '102', phoneNumber: '010-9999-0000', heuktoramOptionalConsent: 'Y' },
         { ...base, id: 'c2', receptionNumber: '103', phoneNumber: '054-672-1234', heuktoramOptionalConsent: 'Y' },
         { ...base, id: 'c3', receptionNumber: '104', phoneNumber: '010-1234-5678', heuktoramOptionalConsent: 'N' },
+        { ...base, id: 'c4', receptionNumber: '105', phoneNumber: '02-123-4567' },
     ]
 
-    test('체크한 행만 42열로 나가고, 동의별 L·M·U·AN~AP와 S·Z 드롭다운·포장 보정이 남는다', async ({ page }) => {
+    test('체크한 행만 42열로 나가고, L·M·U는 동의와 무관·AO만 동의 값, S·Z 드롭다운·포장 보정이 남는다', async ({ page }) => {
         await page.goto('/compost-analysis/')
         await page.evaluate(({ year, logs }) => {
             localStorage.setItem(`compostSampleLogs_${year}`, JSON.stringify(logs))
@@ -152,7 +153,7 @@ test.describe('검정결과 흙토람 내보내기 실제 산출물 — 42열 (S
         }, { year: YEAR, logs })
         await page.reload()
         await page.waitForFunction(() => !!window.compostAnalysisPage, { timeout: 10000 })
-        for (const id of ['c0', 'c2', 'c3']) await page.locator(`.row-checkbox[data-id="${id}"]`).check()
+        for (const id of ['c0', 'c2', 'c3', 'c4']) await page.locator(`.row-checkbox[data-id="${id}"]`).check()
 
         const [download] = await Promise.all([
             page.waitForEvent('download', { timeout: 20000 }),
@@ -166,15 +167,18 @@ test.describe('검정결과 흙토람 내보내기 실제 산출물 — 42열 (S
         expect(await zip.file('xl/worksheets/sheet1.xml').async('string')).toContain('sqref="S5:S1048576 Z5:Z1048576"')
 
         const ws = XLSX.read(bytes, { type: 'buffer' }).Sheets['검정정보일괄입력']
-        expect(ws['!ref']).toBe('A1:AP7')
+        expect(ws['!ref']).toBe('A1:AP8')
         const v = (ref) => (ws[ref] ? String(ws[ref].v) : '')
         const pick = (r) => ['K', 'L', 'M', 'U', 'AN', 'AO', 'AP'].map(c => v(`${c}${r}`))
-        expect([5, 6, 7].map(pick)).toEqual([
-            ['101', '홍길동', '01012345678', '경상북도 봉화군 봉화읍 내성로 1 101호', 'Y', 'Y', 'Y'],
-            ['103', '홍길동', '', '경상북도 봉화군 봉화읍 내성로 1 101호', 'Y', 'Y', 'Y'],
-            ['104', '', '', '', 'Y', 'N', 'Y'],
+        // L·M·U는 선택 동의와 무관하게 채운다 (SLS-1-311) — AO만 동의 값을 따른다
+        const ADDR = '경상북도 봉화군 봉화읍 내성로 1 101호'
+        expect([5, 6, 7, 8].map(pick)).toEqual([
+            ['101', '홍길동', '01012345678', ADDR, 'Y', 'Y', 'Y'],
+            ['103', '홍길동', '', ADDR, 'Y', 'Y', 'Y'],
+            ['104', '홍길동', '01012345678', ADDR, 'Y', 'N', 'Y'],
+            ['105', '홍길동', '', ADDR, 'Y', 'N', 'Y'],
         ])
 
-        await expect(page.locator('.toast.warning', { hasText: '휴대전화 칸을 비운 시료번호: 103' })).toBeVisible()
+        await expect(page.locator('.toast.warning', { hasText: '휴대전화 칸을 비운 시료번호: 103, 105' })).toBeVisible()
     })
 })

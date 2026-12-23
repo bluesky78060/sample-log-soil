@@ -99,11 +99,12 @@ import { hasPhone, heuktoramMobile } from '../shared/heuktoram-phone.js';
     ].join('\n');
 
     /**
-     * 흙토람 제공 동의(선택)가 Y가 아니면 L(신청자명)·M(휴대전화)·U(신청인주소)를 비운다.
-     * 근거: 양식 안내문 「흙토람 제공 동의(선택) 미동의시 : 신청자명, 휴대전화번호, 신청자주소 등 개인정보 등록 불가」.
-     * 토양 v1.14.24는 동의와 무관하게 채운다 — 퇴비도 그렇게 하려면 이 값을 false로 바꾼다(소유자 확인 필요).
+     * false: L(신청자명)·M(휴대전화)·U(신청인주소)를 선택 동의(AO)와 무관하게 채운다 — 토양 v1.14.24와 같다
+     * (소유자 결정 2026-12-23, SLS-1-311). true로 바꾸면 AO=Y일 때만 채운다.
+     * ⚠️ 양식 안내문은 「흙토람 제공 동의(선택) 미동의시 : 신청자명, 휴대전화번호, 신청자주소 등 개인정보 등록 불가」라고
+     *    적지만, 실물 6행 예시는 AO=N인데 신청자명이 채워져 있다. 흙토람이 미동의 행의 개인정보를 어떻게 다루는지는 재 보지 않았다.
      */
-    const PERSONAL_INFO_NEEDS_OPTIONAL_CONSENT = true;
+    const PERSONAL_INFO_NEEDS_OPTIONAL_CONSENT = false;
 
     /** AO 값 — 정확히 'Y'만 Y (토양 AW와 같은 규칙) */
     function optionalConsentOf(log) {

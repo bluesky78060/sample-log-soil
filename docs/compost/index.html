@@ -38,13 +38,13 @@
             color: #fcd34d !important;
         }
     </style>
-  <script type="module" crossorigin src="../assets/compost-DpjM9yw1.js"></script>
+  <script type="module" crossorigin src="../assets/compost-CHF9C7_g.js"></script>
   <link rel="modulepreload" crossorigin href="../assets/frame-guard-BIL41LH3.js">
   <link rel="modulepreload" crossorigin href="../assets/address-parser-cXd5ekQ7.js">
   <link rel="modulepreload" crossorigin href="../assets/xlsx.min-D4seFUjr.js">
   <link rel="modulepreload" crossorigin href="../assets/purify.es-CGLQZGZp.js">
   <link rel="modulepreload" crossorigin href="../assets/logger-CI8lfjpg.js">
-  <link rel="modulepreload" crossorigin href="../assets/constants-BK3FX3j1.js">
+  <link rel="modulepreload" crossorigin href="../assets/constants-sP3tRQbh.js">
   <link rel="modulepreload" crossorigin href="../assets/sticky-columns-qrG0ub8j.js">
   <link rel="modulepreload" crossorigin href="../assets/toast-CYVUzQgW.js">
   <link rel="modulepreload" crossorigin href="../assets/address-DiqtS57t.js">
@@ -52,7 +52,7 @@
   <link rel="modulepreload" crossorigin href="../assets/storage-manager-Bxiv7bC-.js">
   <link rel="modulepreload" crossorigin href="../assets/compost-fields-BVIU25OO.js">
   <link rel="stylesheet" crossorigin href="../assets/address-parser-BIusuu_2.css">
-  <link rel="stylesheet" crossorigin href="../assets/compost-DQogeB6_.css">
+  <link rel="stylesheet" crossorigin href="../assets/compost-CXAi6O7T.css">
   <link rel="stylesheet" crossorigin href="../assets/tailwind-output-uplGniQ-.css">
 </head>
 
@@ -265,6 +265,21 @@
                                             <input type="text" id="addressDetail" name="addressDetail" placeholder="상세 주소 입력">
                                         </div>
                                         <input type="hidden" id="address" name="address">
+                                    </div>
+                                </div>
+                                <!-- 흙토람 선택 동의 (SLS-1-309, 토양 SLS-1-304와 같은 마크업). 기본은 미동의 -->
+                                <div class="form-row single">
+                                    <div class="form-field full">
+                                        <label>흙토람 개인정보 제공 동의(선택)</label>
+                                        <div class="heuktoram-consent-options" role="radiogroup" aria-label="흙토람 개인정보 제공 동의(선택)">
+                                            <label class="heuktoram-consent-option">
+                                                <input type="radio" id="heuktoramConsentY" name="heuktoramOptionalConsent" value="Y"> 동의
+                                            </label>
+                                            <label class="heuktoram-consent-option">
+                                                <input type="radio" id="heuktoramConsentN" name="heuktoramOptionalConsent" value="N" checked> 미동의
+                                            </label>
+                                        </div>
+                                        <small class="heuktoram-consent-hint">흙토람 일괄입력 양식의 「흙토람 제공 동의(선택)」 값으로 쓰입니다.</small>
                                     </div>
                                 </div>
                                 <div class="form-row">

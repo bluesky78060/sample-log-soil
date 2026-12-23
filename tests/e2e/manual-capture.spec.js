@@ -43,6 +43,26 @@ test.describe('설명서 캡처', () => {
     await clearAnnotations(page);
   });
 
+  // SLS-1-312: 필지가 2개 이상일 때만 나타나는 「한 시료로 묶음」 선택 (합성 지번)
+  test('섹션2-c: 한 시료로 묶기', async ({ page }) => {
+    await gotoAndWait(page, '/soil/');
+    await page.click('#addParcelBtn');
+    await expect(page.locator('.parcel-card')).toHaveCount(2);
+    await page.locator('.lot-address-input').nth(0).fill('가나리 101');
+    await page.locator('.lot-address-input').nth(1).fill('가나리 102');
+    await page.keyboard.press('Escape');
+    await page.check('input[name="sampleBundleMode"][value="bundle"]');
+    await expect(page.locator('#sampleBundleHint')).toBeVisible();
+    await expect(page.locator('.parcel-bundle-select').first()).toBeVisible();
+    await annotate(page, [
+      { selector: '#sampleBundleBox', number: 1, label: '지번마다 다른 시료 / 한 시료로 묶음' },
+      { selector: '.parcel-bundle-select', number: 2, label: '필지마다 묶음 선택' },
+    ]);
+    await page.locator('#sampleBundleBox').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(OUT, 'step-16-sample-bundle.png') });
+    await clearAnnotations(page);
+  });
+
   test('섹션3: 접수 목록', async ({ page }) => {
     await gotoAndWait(page, '/soil/');
     await page.click('[data-view="list"]');

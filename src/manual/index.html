@@ -523,7 +523,7 @@
         <div class="header">
             <h1>토양·퇴비 시료 접수 대장 사용 설명서</h1>
             <p>토양·가축분뇨 퇴비 시료 접수·관리 시스템</p>
-            <span class="version-badge">v1.14.25 - 2026년 12월 업데이트</span>
+            <span class="version-badge">v1.15.0 - 2026년 12월 업데이트</span>
         </div>
 
         <div class="toc">
@@ -584,7 +584,7 @@
                         <tr><td><strong>올해 접수</strong></td><td>현재 연도(예: 2026년)에 등록된 전체 시료 건수</td></tr>
                         <tr><td><strong>이번 달 접수</strong></td><td>접수일자 기준 이번 달 등록 건수</td></tr>
                         <tr><td><strong>완료율</strong></td><td>완료 토글이 켜진 비율(%) — 막대 그래프로 시각화</td></tr>
-                        <tr><td><strong>미완료</strong></td><td>완료되지 않은 <strong>본필지</strong> 건수 (하위필지 -1, -2는 제외)</td></tr>
+                        <tr><td><strong>미완료</strong></td><td>완료되지 않은 <strong>본필지</strong> 건수 (번호 뒤에 -1, -2가 붙은 건은 제외)</td></tr>
                     </tbody>
                 </table>
                 <div class="info-box">
@@ -595,7 +595,7 @@
                 <div class="feature-grid">
                     <div class="feature-card soil">
                         <h4>🌱 토양</h4>
-                        <p>논, 밭, 과수, 시설 토양 분석. 필지별 작물·면적, 본필지/하위필지 관리</p>
+                        <p>논, 밭, 과수, 시설 토양 분석. 지번마다 접수번호, 필지별 작물·면적, 여러 지번을 한 시료로 묶기</p>
                     </div>
                     <div class="feature-card label">
                         <h4>🌱 흙토람 결과 가져오기</h4>
@@ -708,14 +708,14 @@
                 </div>
 
                 <h3>필지 정보 입력</h3>
-                <p>하나의 접수 건에 여러 필지를 등록할 수 있습니다. <strong>"+ 필지 추가"</strong> 버튼을 눌러 필지를 하나씩 추가하세요. 필지마다 본필지와 하위필지(같은 필지에 여러 시료가 접수될 때)를 별도로 입력할 수 있습니다.</p>
+                <p>하나의 접수 건에 여러 필지를 등록할 수 있습니다. <strong>"+ 필지 추가"</strong> 버튼을 눌러 필지를 하나씩 추가하세요. <strong>지번마다 접수번호가 따로 붙습니다</strong>(예: 503, 504, 505). 예전의 「하위 필지」 입력칸은 없어졌습니다.</p>
                 <table class="data-table">
                     <thead>
                         <tr><th>항목</th><th>설명</th></tr>
                     </thead>
                     <tbody>
                         <tr><td><strong>필지 주소 (주 지번)</strong></td><td>리·지번 입력 후 Enter (예: 내성리 224, 내성리 산 423). 설정에서 지정한 <strong>기본 시·도</strong>를 기준으로, 리 이름만 입력해도 읍면리가 자동완성됩니다.</td></tr>
-                        <tr><td><strong>하위 필지</strong></td><td>같은 필지에 추가 시료가 있을 때 입력. 접수번호가 자동으로 -1, -2 식으로 부여됩니다.</td></tr>
+                        <tr><td><strong>묶음</strong></td><td>필지가 2개 이상일 때만 보입니다. 아래 「한 시료로 묶기」를 참고하세요.</td></tr>
                         <tr><td><strong>작물명</strong></td><td>예: 고추. <strong>"+ 추가 작물"</strong> 버튼으로 같은 필지에 여러 작물을 등록할 수 있습니다.</td></tr>
                         <tr><td><strong>면적</strong></td><td>숫자만 입력하면 천 단위 콤마가 자동 적용됩니다 (단위: 평).</td></tr>
                         <tr><td><strong>기타 주소</strong></td><td>예: 1동, 2동 등 동·번지 외 추가 정보를 메모로 입력할 수 있습니다.</td></tr>
@@ -723,8 +723,24 @@
                 </table>
 
                 <div class="info-box">
-                    <h4>ℹ️ 본필지 vs 하위필지</h4>
-                    <p>접수번호가 <code>503</code>은 본필지, <code>503-1</code>·<code>503-2</code>는 하위필지입니다. <strong>완료 토글</strong>은 본필지·하위필지가 그룹으로 함께 동작하며, 메인 화면 통계의 "미완료" 카운트는 본필지만 집계합니다.</p>
+                    <h4>ℹ️ 503-1, 503-2 번호는 언제 붙나요?</h4>
+                    <p>한 필지에 <strong>작물을 여러 개</strong> 입력하면 작물마다 <code>503</code>, <code>503-1</code>, <code>503-2</code>처럼 번호가 붙고, 검정결과는 함께 입력됩니다. 예전 버전에서 하위필지로 접수한 자료(<code>503-1</code> 등)는 그대로 남아 있습니다. <strong>완료 토글</strong>은 <code>503</code>·<code>503-1</code>이 함께 동작하며, 메인 화면 통계의 "미완료" 카운트는 뒤에 -1, -2가 붙지 않은 번호만 집계합니다.</p>
+                </div>
+
+                <h3>한 시료로 묶기</h3>
+                <p>여러 지번의 흙을 섞어 <strong>시료 하나로 분석</strong>할 때 씁니다. 필지를 2개 이상 추가하면 필지 목록 위에 <strong>「이 필지들은」</strong> 선택이 나타납니다.</p>
+                <ul>
+                    <li><strong>지번마다 다른 시료</strong>(기본값): 지번마다 검정결과를 따로 입력합니다.</li>
+                    <li><strong>한 시료로 묶음</strong>: 필지마다 <strong>묶음 1, 묶음 2 …</strong>를 고릅니다. 같은 묶음의 지번은 흙토람 화면에서 검정결과가 함께 입력됩니다. 한 접수 안에 묶음을 여러 개 만들 수 있고, 「묶음 없음」으로 둔 지번은 따로 입력합니다.</li>
+                </ul>
+                <div class="screenshot">
+                    <img src="images/step-16-sample-bundle.png" alt="한 시료로 묶기 선택 ①과 필지별 묶음 선택 ②">
+                    <div class="screenshot-caption">① 필지가 2개 이상이면 나타나는 선택 · ② 필지마다 묶음 번호를 고릅니다</div>
+                </div>
+                <p>지번마다 접수번호는 따로이고, 흙토람 내보내기에도 지번마다 자기 번호로 한 행씩 나갑니다. 목록에는 <strong>「묶음」</strong> 표시가 붙고, 접수대장 엑셀에는 맨 끝에 <strong>「묶음」</strong> 열이 생깁니다.</p>
+                <div class="warning-box">
+                    <h4>⚠️ 묶음에는 지번이 2개 이상 있어야 합니다</h4>
+                    <p>지번이 1개뿐인 묶음이 있으면 저장되지 않고 안내가 뜹니다. 지번을 더 고르거나 「묶음 없음」으로 바꿔 주세요. 묶음은 <strong>한 번의 접수 안에서만</strong> 만들 수 있습니다. 묶인 번호를 지우면 묶음 전체를 지울지, 그 번호만 지울지 묻습니다.</p>
                 </div>
 
                 <div class="tip-box">
@@ -903,7 +919,7 @@
                         <li><strong>4. 옵션</strong>
                             <ul style="list-style: disc;">
                                 <li><strong>빈 셀은 덮어쓰지 않음 (권장)</strong>: 엑셀의 빈 칸은 무시.</li>
-                                <li><strong>본필지 결과를 하위필지(-1, -2)에 자동 동기화</strong>: 같은 접수번호 그룹에 결과 자동 반영.</li>
+                                <li><strong>본필지 결과를 하위필지(-1, -2)·한 시료로 묶인 번호에 자동 동기화</strong>: 같은 접수번호 그룹과 같은 묶음에 결과 자동 반영. 묶인 번호끼리 엑셀 값이 서로 다르면 저장하지 않고 미리보기에 알립니다.</li>
                                 <li><strong>기존값이 있을 때</strong>: 미리보기/항상 덮어쓰기/빈 칸만 채우기/기존값 유지 4가지 정책 선택.</li>
                             </ul>
                         </li>
@@ -1473,9 +1489,10 @@
                         <ul style="margin: 0 0 0 20px; list-style: disc;">
                             <li><strong>필지</strong>: 흙을 채취한 땅 한 구획입니다.</li>
                             <li><strong>본필지</strong>: 한 땅의 대표 시료입니다. 접수번호가 <code>503</code>처럼 숫자만 있습니다.</li>
-                            <li><strong>하위필지</strong>: 같은 땅에서 추가로 채취한 시료입니다. 접수번호가 <code>503-1</code>, <code>503-2</code>처럼 뒤에 번호가 붙습니다.</li>
+                            <li><strong>하위필지</strong>: 예전 버전에서 같은 땅의 추가 시료를 적던 방식입니다. 새 접수에는 입력칸이 없고 지번마다 접수번호가 따로 붙습니다. 예전 자료(<code>503-1</code> 등)는 그대로 남아 있습니다.</li>
+                            <li><strong><code>503-1</code>, <code>503-2</code></strong>: 지금은 한 필지에 작물을 여러 개 입력했을 때 붙습니다.</li>
                         </ul>
-                        <p style="margin-top: 10px;">완료 표시는 본필지와 하위필지가 한 묶음으로 함께 처리됩니다.</p>
+                        <p style="margin-top: 10px;">완료 표시는 <code>503</code>과 <code>503-1</code>이 함께 처리되고, 한 시료로 묶인 번호도 함께 처리됩니다.</p>
                     </div>
                 </details>
 
@@ -1549,7 +1566,7 @@
         </div>
 
         <div class="footer">
-            <p>토양·퇴비 시료 접수 대장 v1.14.25</p>
+            <p>토양·퇴비 시료 접수 대장 v1.15.0</p>
         </div>
     </div>
     <script type="module" src="../shared/frame-guard.js"></script>

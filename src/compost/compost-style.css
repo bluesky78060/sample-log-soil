@@ -1904,3 +1904,26 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
 .compost-navbar ~ .main-content .lot-address-autocomplete-list {
     z-index: 1050;
 }
+
+/* 흙토람 선택 동의 라디오 (SLS-1-309) — 토양(soil-style.css)과 같은 규칙. .form-field input의 박스 스타일을 라디오에서 걷어낸다 */
+.heuktoram-consent-options {
+    display: flex;
+    gap: 1.25rem;
+    align-items: center;
+}
+.heuktoram-consent-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+}
+.form-field .heuktoram-consent-option input[type="radio"] {
+    padding: 0;
+    width: auto;
+    margin: 0;
+    box-shadow: none;
+}
+.heuktoram-consent-hint {
+    font-size: 0.75rem;
+    color: var(--gray-500);
+}

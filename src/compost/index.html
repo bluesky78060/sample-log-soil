@@ -254,6 +254,21 @@
                                         <input type="hidden" id="address" name="address">
                                     </div>
                                 </div>
+                                <!-- 흙토람 선택 동의 (SLS-1-309, 토양 SLS-1-304와 같은 마크업). 기본은 미동의 -->
+                                <div class="form-row single">
+                                    <div class="form-field full">
+                                        <label>흙토람 개인정보 제공 동의(선택)</label>
+                                        <div class="heuktoram-consent-options" role="radiogroup" aria-label="흙토람 개인정보 제공 동의(선택)">
+                                            <label class="heuktoram-consent-option">
+                                                <input type="radio" id="heuktoramConsentY" name="heuktoramOptionalConsent" value="Y"> 동의
+                                            </label>
+                                            <label class="heuktoram-consent-option">
+                                                <input type="radio" id="heuktoramConsentN" name="heuktoramOptionalConsent" value="N" checked> 미동의
+                                            </label>
+                                        </div>
+                                        <small class="heuktoram-consent-hint">흙토람 일괄입력 양식의 「흙토람 제공 동의(선택)」 값으로 쓰입니다.</small>
+                                    </div>
+                                </div>
                                 <div class="form-row">
                                     <div class="form-field full">
                                         <label for="farmAddressFull">농장주소</label>

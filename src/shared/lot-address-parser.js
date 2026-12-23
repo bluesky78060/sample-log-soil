@@ -2,7 +2,7 @@
  * 지번 주소 파서 (SLS-1-200)
  *
  * heuktoram-script.js의 parseLotAddress를 추출했다. 토양 흙토람(41열)과
- * 퇴·액비 검정결과(36열) 양쪽이 같은 규칙으로 주소를 쪼개야 한다 —
+ * 퇴·액비 검정결과(42열) 양쪽이 같은 규칙으로 주소를 쪼개야 한다 —
  * 두 벌을 쓰면 같은 주소가 페이지마다 다르게 나뉜다.
  *
  * shared/address-parser.js의 parseAddressParts와 다르다:

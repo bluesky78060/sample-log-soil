@@ -5041,6 +5041,12 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     resetFormKeepReceptionInfo() {
+        // 수정 중이면 수정을 끝낸다 — 수정 모드가 남으면 다음 「등록」이 고치던 접수를 빈 폼으로 덮는다
+        if (this._isEditing()) {
+            this.cancelEditMode();
+            this.showToast('고치던 수정을 취소했습니다.', 'info');
+            return;
+        }
         const receptionNumber = this.receptionNumberInput?.value;
         const date = this.dateInput?.value;
         this._resetFormPreservingSelects();

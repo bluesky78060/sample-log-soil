@@ -105,3 +105,16 @@ test.describe('B4 — 수정 중 JSON 병합', () => {
         expect(await stored(page)).toContainEqual(['1', 'number', '40', '010-9999-0000']);
     });
 });
+
+test.describe('B5 — 「초기화」는 수정을 끝낸다', () => {
+    test('수정 중 초기화하면 수정 모드·수정 완료 버튼이 남지 않고, 다음 등록이 고치던 접수를 덮지 않는다', async ({ page }) => {
+        await openSoil(page, [rec('a', '5')]);
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await page.click('#navResetBtn');
+        await page.waitForTimeout(50);
+        const st = await editState(page);
+        expect(st).toMatchObject({ log: null, group: null, btn: false });
+        expect(st.number).not.toBe('5');
+        expect(await page.locator('#navSubmitBtn').getAttribute('title')).toBe('접수 등록');
+    });
+});

@@ -851,52 +851,80 @@ test.describe('작물·필지·하위 지번을 지워도 검정결과는 제 �
         expect(state).toEqual({ ls: { x_0_c0: { pH: '6.2' } }, idb: { x_0_c0: { pH: '6.2' } } });
     });
 
-    test('저장이 기다리는 사이 취소하고 같은 접수를 다시 열어 저장하면, 새 수정은 저장된다', async ({ page }) => {
-        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
-        await deleteFirstCrop(page);
-        await delayReads(page, 800);
-        await page.click('#navSubmitBtn');
-        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
-        await page.click('.nav-btn[data-view="list"]');
-        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
-        await page.locator('#phoneNumber').fill('010-0000-3142');
-        await save(page);
-        const saved = await page.evaluate((y) => JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]')
-            .map((l) => [l.cropsDisplay, l.phoneNumber]), YEAR);
-        expect(saved).toEqual([['고추, 배추', '010-0000-3142']]);
-        expect(await heuktoramPh(page)).toEqual({ 고추: '', 배추: '6.2' });
-    });
-
-    test('취소한 앞 저장이 끝난 뒤에야 다시 연 수정의 저장이 시작되고, 그 사이 한 번 더 눌러도 한 번만 돈다', async ({ page }) => {
-        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
-        // 결과 읽기를 하나씩 손으로 푼다 — 몇 번 읽었는지가 곧 저장이 몇 번 돌았는지다
+    /** 결과 읽기를 하나씩 손으로 푼다 — 몇 번 읽었는지가 곧 저장이 몇 번 돌았는지다 */
+    async function gateReads(page) {
         await page.evaluate(() => {
             const w = /** @type {any} */ (window);
             const R = w.SoilResultRemap;
             const real = R.readResults;
             w.__gates = [];
             R.readResults = async (y) => { await new Promise((r) => w.__gates.push(r)); return real(y); };
+            const m = w.soilManager;
+            const toast = m.showToast.bind(m);
+            w.__toasts = [];
+            m.showToast = (msg, ...x) => { w.__toasts.push(msg); return toast(msg, ...x); };
         });
-        const gates = () => page.evaluate(() => /** @type {any} */ (window).__gates.length);
-        const release = (n) => page.evaluate((n) => /** @type {any} */ (window).__gates[n](), n);
-        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
-        await page.click('#navSubmitBtn');
-        await expect.poll(gates).toBe(1);
-        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
-        await page.click('.nav-btn[data-view="list"]');
+        return {
+            count: () => page.evaluate(() => /** @type {any} */ (window).__gates.length),
+            release: (n) => page.evaluate((n) => /** @type {any} */ (window).__gates[n](), n),
+            toasts: () => page.evaluate(() => /** @type {any} */ (window).__toasts)
+        };
+    }
+    const savedLogs = (page) => page.evaluate((y) => JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]')
+        .map((l) => [l.cropsDisplay, l.phoneNumber]), YEAR);
+
+    test('취소한 앞 저장이 끝나기 전에 다시 연 수정을 저장하면, 시작하지 않고 잠시 뒤 다시 저장하라고 알린다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        const g = await gateReads(page);
         await deleteFirstCrop(page);
         await page.click('#navSubmitBtn');
+        await expect.poll(g.count).toBe(1);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
+        await page.click('.nav-btn[data-view="list"]');
+        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
+        await page.locator('#phoneNumber').fill('010-0000-3142');
+        await page.click('#navSubmitBtn');
         await page.waitForTimeout(300);
-        expect(await gates()).toBe(1); // 앞 저장이 끝나기 전엔 읽지 않는다
-        await release(0);
-        await expect.poll(gates).toBe(2);
-        await page.click('#navSubmitBtn'); // 새 저장이 읽는 중
+        expect(await g.count()).toBe(1); // 새 저장은 시작하지 않았다
+        expect((await g.toasts()).some((t) => t.includes('이전 저장이 아직 끝나지 않았습니다'))).toBe(true);
+        await g.release(0); // 취소한 앞 저장 — 세대가 달라 중단된다
         await page.waitForTimeout(300);
-        expect(await gates()).toBe(2);
-        await release(1);
+        expect(await savedLogs(page)).toEqual([['고추, 배추', '010-0000-3140']]);
+        await page.click('#navSubmitBtn'); // 이제 다시 저장한다
+        await expect.poll(g.count).toBe(2);
+        await g.release(1);
         await save(page);
-        expect(await gates()).toBe(2);
+        expect(await savedLogs(page)).toEqual([['고추, 배추', '010-0000-3142']]);
+        expect(await heuktoramPh(page)).toEqual({ 고추: '', 배추: '6.2' });
+    });
+
+    test('같은 수정 화면에서 저장 중 한 번 더 눌러도 저장은 한 번만 돈다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        const g = await gateReads(page);
+        await deleteFirstCrop(page);
+        await page.click('#navSubmitBtn');
+        await expect.poll(g.count).toBe(1);
+        await page.click('#navSubmitBtn');
+        await page.waitForTimeout(300);
+        expect(await g.count()).toBe(1);
+        await g.release(0);
+        await save(page);
+        expect(await g.count()).toBe(1);
+        expect((await g.toasts()).filter((t) => t.includes('이전 저장이'))).toEqual([]); // 같은 화면의 거듭 누름은 조용히 넘긴다
         expect(await heuktoramPh(page)).toEqual({ 배추: '6.2' });
+    });
+
+    test('저장 중 상단 「초기화」를 누르면 그 수정은 저장되지 않는다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        const g = await gateReads(page);
+        await deleteFirstCrop(page);
+        await page.click('#navSubmitBtn');
+        await expect.poll(g.count).toBe(1);
+        await page.click('#navResetBtn');
+        await g.release(0);
+        await page.waitForTimeout(500);
+        expect(await savedLogs(page)).toEqual([['고추, 배추', '010-0000-3140']]);
+        expect(await heuktoramPh(page)).toEqual({ 고추: '', 배추: '6.2' });
     });
 
     test('작물 이름을 고친 자리(같은 결과 행)는 같은 작물로 본다 — 저장된 값처럼, 입력하던 빈 칸 값도 고친 작물 행으로 간다', async ({ page, context }) => {
@@ -921,5 +949,81 @@ test.describe('작물·필지·하위 지번을 지워도 검정결과는 제 �
         }, YEAR)).toEqual([{ ec: '0.4', pH: '6.6' }, undefined]);
         const crops = await page.evaluate((y) => JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`))[0].cropsDisplay, YEAR);
         expect(crops).toBe('감자');
+    });
+
+    function groupOf(ids) {
+        return ids.map(([id, crop, rn], i) => rec(id, rn, [crop], { groupId: 'G-314', cropIndex: i + 1, cropSplitCount: ids.length }));
+    }
+    const idsOf = (page, y) => page.evaluate((y) => JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]').map((l) => l.id).sort(), y);
+
+    test('그룹 수정 중 연도를 바꾸면 수정을 취소한다 — 이전 연도의 그룹을 새 연도에 저장하지 않는다', async ({ page }) => {
+        await openSoil(page, groupOf([['a', '고추', '5'], ['b', '배추', '5-1']]), {});
+        await page.evaluate((y) => localStorage.setItem(`soilSampleLogs_${y - 1}`, JSON.stringify([])), YEAR);
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.editingGroupId)).toBe('G-314');
+        await page.evaluate(async (y) => {
+            const sel = /** @type {HTMLSelectElement} */ (document.getElementById('yearSelect'));
+            if (![...sel.options].some((o) => o.value === String(y - 1))) sel.add(new Option(String(y - 1), String(y - 1)));
+            sel.value = String(y - 1);
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 500));
+        }, YEAR);
+        expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.editingGroupId)).toBeNull();
+        await page.click('.nav-btn[data-view="form"]');
+        await page.click('#navSubmitBtn');
+        await page.waitForTimeout(500);
+        expect(await idsOf(page, YEAR - 1)).toEqual([]);
+        expect(await idsOf(page, YEAR)).toEqual(['a', 'b']);
+    });
+
+    for (const [how, run] of /** @type {const} */ ([
+        ['레코드 삭제', (m) => m.deleteSample('b')],
+        ['그룹 삭제', (m) => m.deleteGroup('G-314')],
+    ])) {
+        test(`그룹 수정 중 ${how}로 구성원이 지워지면 수정을 취소한다 — 저장해도 되살아나지 않는다`, async ({ page }) => {
+            await openSoil(page, groupOf([['a', '고추', '5'], ['b', '배추', '5-1']]), {});
+            await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+            await page.click('.nav-btn[data-view="list"]');
+            await page.evaluate(`(${run.toString()})(window.soilManager)`);
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.editingGroupId)).toBeNull();
+            const left = await idsOf(page, YEAR);
+            await page.click('.nav-btn[data-view="form"]');
+            await page.click('#navSubmitBtn');
+            await page.waitForTimeout(500);
+            expect(await idsOf(page, YEAR)).toEqual(left);
+        });
+    }
+
+    test('그룹 수정 저장이 결과를 읽는 사이 구성원이 다른 경로(동기화 등)로 사라지면 저장하지 않는다', async ({ page }) => {
+        await openSoil(page, groupOf([['a', '고추', '5'], ['b', '배추', '5-1']]), {});
+        const g = await gateReads(page);
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await page.locator('#phoneNumber').fill('010-0000-3143');
+        await page.click('#navSubmitBtn');
+        await expect.poll(g.count).toBe(1);
+        await page.evaluate(() => {
+            const m = /** @type {any} */ (window).soilManager;
+            m.sampleLogs = m.sampleLogs.filter((l) => l.id !== 'b');
+        });
+        await g.release(0);
+        await page.waitForTimeout(500);
+        expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs.map((l) => l.id).sort())).toEqual(['a']);
+        expect(await savedLogs(page)).toEqual([['고추', '010-0000-3140'], ['배추', '010-0000-3140']]);
+    });
+
+    test('그룹 수정 중 JSON 가져오기로 대장이 바뀌면 수정을 취소한다 — 옛 폼 값이 가져온 기록을 덮지 않는다', async ({ page }) => {
+        const group = groupOf([['a', '고추', '5'], ['b', '배추', '5-1']]);
+        await openSoil(page, group, {}, 'dismiss'); // 가져오기 확인창에서 「대체」
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await page.locator('#phoneNumber').fill('010-0000-3144');
+        const imported = group.map((l) => ({ ...l, phoneNumber: '010-0000-3145' }));
+        await page.setInputFiles('#loadJsonInput', { name: 'import.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)) });
+        await expect.poll(() => page.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs.map((l) => l.phoneNumber))).toEqual(['010-0000-3145', '010-0000-3145']);
+        expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.editingGroupId)).toBeNull();
+        await page.click('.nav-btn[data-view="form"]');
+        await page.click('#navSubmitBtn');
+        await page.waitForTimeout(500);
+        expect((await savedLogs(page)).map(([, p]) => p)).toEqual(['010-0000-3145', '010-0000-3145']);
     });
 });

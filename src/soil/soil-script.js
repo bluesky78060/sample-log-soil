@@ -772,6 +772,23 @@ class SoilSampleManager extends window.BaseSampleManager {
     // Override: deleteSample (soil-specific: inline Firebase delete)
     // ========================================
 
+    /** 지운 레코드가 고치던 레코드(그룹 수정이면 그 구성원)면 수정을 취소한다 — 남기면 저장할 때 되살아난다 */
+    _cancelEditIfDeleted(ids) {
+        const gone = new Set(ids.map(String));
+        if (gone.has(String(this.editingLogId)) || (this.editingGroupLogs || []).some(l => gone.has(String(l.id)))) {
+            this.cancelEditMode();
+        }
+    }
+
+    /** 다른 연도로 가면 고치던 수정을 버린다 — 남기면 이전 연도의 그룹을 새 연도에 저장한다 */
+    syncYearSelects(newYear) {
+        if (String(newYear) !== String(this.selectedYear) && (this.editingLogId || this.editingGroupId)) {
+            this.cancelEditMode();
+            this.showToast('연도를 바꿔 고치던 수정을 취소했습니다.', 'info');
+        }
+        super.syncYearSelects(newYear);
+    }
+
     async deleteSample(id, receptionNumber = null) {
         const beforeCount = this.sampleLogs.length;
         const removed = this.sampleLogs.find(log => String(log.id) === String(id));
@@ -789,10 +806,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         // Firebase에서도 삭제
         this.firebaseDeleteRecords(id);
 
-        // 삭제한 항목이 수정 중이던 항목이면 수정 모드 취소
-        if (String(this.editingLogId) === String(id)) {
-            this.cancelEditMode();
-        }
+        this._cancelEditIfDeleted([id]);
 
         // 삭제된 접수번호의 기본번호를 입력란에 세팅 (재입력 편의)
         if (receptionNumber && this.receptionNumberInput) {
@@ -825,10 +839,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         // Firebase에서도 삭제
         this.firebaseDeleteRecords(deleteIds);
 
-        // 수정 중이던 항목이 삭제 그룹에 포함되면 수정 모드 취소
-        if (deleteIds.map(String).includes(String(this.editingLogId))) {
-            this.cancelEditMode();
-        }
+        this._cancelEditIfDeleted(deleteIds);
 
         // 삭제된 접수번호를 입력란에 세팅하여 재입력 편의 제공
         if (baseReceptionNumber && this.receptionNumberInput) {
@@ -883,10 +894,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         await this.saveLogs();
         this.filterAndRenderLogs();
         this.firebaseDeleteRecords(deleteIds);
-        if (idSet.has(String(this.editingLogId))
-            || (this.editingGroupLogs || []).some(l => idSet.has(String(l.id)))) {
-            this.cancelEditMode();
-        }
+        this._cancelEditIfDeleted(deleteIds);
         if (!this._localSaveFailed) this.showToast(`묶음 ${members.length}건이 삭제되었습니다.`, 'success');
     }
 
@@ -1062,6 +1070,8 @@ class SoilSampleManager extends window.BaseSampleManager {
      * (동일 버그가 세 호출부에서 반복 발생해 SLS-1-176에서 공유 헬퍼로 통합)
      */
     _resetFormPreservingSelects() {
+        // 폼을 비우면 기다리던 수정 저장도 무효다 — 수정 취소와 상단 「초기화」가 여기를 지난다(수정 열기는 따로 올린다)
+        this._editSession = (this._editSession || 0) + 1;
         const prevLandClass1 = this.getCurrentLandClass1();
         this.form.reset();
         const yearSelect = document.getElementById('yearSelect');
@@ -2330,20 +2340,19 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 수정 저장은 결과를 옮기느라 비동기다 — 끝나기 전에 다시 누르면 같은 수정이 두 번 들어간다
         if (this.editingGroupId || this.editingLogId) {
             const session = this._editSession;
-            if (this._savingEdit && this._savingEditSession === session) return this._savingEdit;
-            const group = !!this.editingGroupId;
-            const start = () => (group
+            if (this._savingEdit) {
+                if (this._savingEditSession === session) return this._savingEdit;
+                // 취소한 이전 수정의 저장이 아직 결과를 읽는 중이다(곧 중단된다). 줄 세우지 않는다 —
+                // 기다리는 사이 폼을 더 고치면 누른 때와 나중 값이 섞인다 (sample-log-electron 과 같은 동작)
+                this.showToast('이전 저장이 아직 끝나지 않았습니다. 잠시 뒤 다시 저장하세요.', 'warning');
+                return;
+            }
+            const run = this.editingGroupId
                 ? this._submitGroupEdit(validParcels, formData)
-                : this._submitSingleEdit(validParcels, formData));
-            // 취소한 이전 수정의 저장이 남았으면 그것이 끝난 뒤 시작한다(세대가 달라 곧 중단된다) — 결과 이동이 겹치지 않게
-            const prev = this._savingEdit;
-            const run = prev
-                ? prev.catch(() => {}).then(() => (this._editSession === session ? start() : undefined))
-                : start();
-            const saving = run.finally(() => { if (this._savingEdit === saving) this._savingEdit = null; });
-            this._savingEdit = saving;
+                : this._submitSingleEdit(validParcels, formData);
+            this._savingEdit = run.finally(() => { this._savingEdit = null; });
             this._savingEditSession = session;
-            return saving;
+            return this._savingEdit;
         }
         return this._submitNewRegistration(validParcels, formData);
     }
@@ -2665,7 +2674,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
         const year = this.selectedYear;
         const session = this._editSession;
-        const stillValid = () => this.selectedYear === year && this.editingGroupId === groupId && this._editSession === session;
+        const stillValid = () => this.selectedYear === year && this.editingGroupId === groupId && this._editSession === session
+            && oldGroupLogs.every(o => this.sampleLogs.some(l => l.id === o.id));
         const moved = await this._moveResultsFor(oldGroupLogs, builtLogs, stillValid);
         if (!moved) {
             if (!stillValid()) this.showToast('저장하는 사이 연도나 수정 대상이 바뀌어 저장하지 않았습니다.', 'warning');
@@ -2939,7 +2949,6 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     cancelEditMode() {
-        this._editSession = (this._editSession || 0) + 1; // 기다리던 수정 저장을 무효로 — 같은 접수를 다시 열어도 이어지지 않는다
         this.editingLogId = null;
         this.editingGroupId = null;
         this.editingGroupLogs = null;
@@ -5479,7 +5488,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 if (dissolved.length) this.firebaseSaveRecords(dissolved);
                 this.filterAndRenderLogs();
                 if (this.selectAllCheckbox) { this.selectAllCheckbox.checked = false; this.selectAllCheckbox.indeterminate = false; }
-                if (selectedIds.map(String).includes(String(this.editingLogId))) this.cancelEditMode();
+                this._cancelEditIfDeleted(selectedIds);
                 this.showToast(`${selectedIds.length}건이 삭제되었습니다.`, 'success');
             });
         }
@@ -5728,7 +5737,14 @@ class SoilSampleManager extends window.BaseSampleManager {
         SampleUtils.setupJSONLoadHandler({
             inputElement: loadJsonInput,
             getData: () => this.sampleLogs,
-            setData: (data) => { this.sampleLogs = data; },
+            setData: (data) => {
+                // 같은 ID 로 들어와도 고치던 폼은 옛 기록 기준이다 — 남기면 저장할 때 가져온 기록을 덮는다
+                if (this.editingLogId || this.editingGroupId) {
+                    this.cancelEditMode();
+                    this.showToast('가져오기로 대장이 바뀌어 고치던 수정을 취소했습니다.', 'info');
+                }
+                this.sampleLogs = data;
+            },
             saveData: () => { this.saveLogs(); this.firebaseBatchSync(); },
             renderData: () => this.filterAndRenderLogs(),
             showToast: (msg, type) => this.showToast(msg, type),

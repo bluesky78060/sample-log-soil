@@ -131,9 +131,51 @@ test.describe('A1 — 옛 꼬리표 배정은 로드 때 하위필지로 옮긴�
         await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
         await page.fill('#phoneNumber', '010-0000-3151');
         await save(page);
-        expect(/** @type {any} */ (page).dialogs.join('\n')).toContain('검정결과 1건');
+        const msg = /** @type {any} */ (page).dialogs.join('\n');
+        expect(msg).toContain('저장하면 아래 검정결과 1건이 지워집니다.');
+        expect(msg).toContain('옛 하위필지 배정을 정리하면서 작물 자리가 바뀝니다');
+        expect(msg).not.toContain('지우거나 바꾼');
         expect((await stored(page))[0]).toMatchObject({ own: ['고추'], tags: [''], sub: ['깨'] });
         expect(await heuktoramPh(page)).toEqual([['7', '고추', '6.1'], ['7-1', '내성리 5-1:깨', '7.1']]);
+    });
+
+    test('상위 꼬리표와 하위필지에 같은 작물이 겹치면 전화번호만 고쳐도 상위 결과가 지워짐을 알리고, 하위 결과는 지킨다', async ({ page }) => {
+        const dup = rec('x', '7', [
+            { name: '고추', area: '100', unit: 'm2' },
+            { name: '깨', area: '30', unit: 'm2', subLotTarget: '내성리 5-1' }
+        ], [{ lotAddress: '내성리 5-1', crops: [{ name: '깨', area: '30', unit: 'm2' }] }]);
+        await openSoil(page, [dup], { x_0_c0: { pH: '6.1' }, x_0_c1: { pH: '7.1' }, x_0_s0_c0: { pH: '5.5' } });
+        await page.waitForTimeout(800);
+        expect((await stored(page))[0].tags).toEqual(['', '내성리 5-1']); // 잃는 결과가 있어 로드는 옮기지 않는다
+        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
+        await page.fill('#phoneNumber', '010-0000-3151');
+        await save(page);
+        const msg = /** @type {any} */ (page).dialogs.join('\n');
+        expect(msg).toContain('저장하면 아래 검정결과 1건이 지워집니다.');
+        expect(msg).toContain('이어받을 작물·필지·하위 지번 행이 없습니다');
+        expect(msg).toContain('옛 하위필지 배정을 정리하면서');
+        expect(msg).toContain('7 · 내성리 5 · 깨');
+        expect((await stored(page))[0]).toMatchObject({ own: ['고추'], tags: [''], sub: ['깨'] });
+        expect(await heuktoramPh(page)).toEqual([['7', '고추', '6.1'], ['7-1', '내성리 5-1:깨', '5.5']]);
+    });
+
+    test('옛 꼬리표가 없는 접수에서 작물을 지운 확인창에는 하위필지 정리 안내가 붙지 않는다', async ({ page }) => {
+        const plain = rec('p', '4', [{ name: '고추', area: '100', unit: 'm2' }, { name: '콩', area: '20', unit: 'm2' }], []);
+        await openSoil(page, [plain], { p_0_c0: { pH: '6.1' }, p_0_c1: { pH: '6.8' } });
+        page.removeAllListeners('dialog');
+        const msgs = [];
+        page.on('dialog', (d) => { msgs.push(d.message()); return d.dismiss(); });
+        const res = await page.evaluate(async (log) => {
+            const m = /** @type {any} */ (window).soilManager;
+            const after = JSON.parse(JSON.stringify(log));
+            after.parcels[0].crops = [{ ...log.parcels[0].crops[0], _resultKey: 'p_0_c0' }];
+            return m._moveResultsFor([log], [after], () => true);
+        }, plain);
+        expect(res).toBe(false);
+        expect(msgs).toHaveLength(1);
+        expect(msgs[0]).toContain('저장하면 아래 검정결과 1건이 지워집니다.');
+        expect(msgs[0]).toContain('4 · 내성리 5 · 콩');
+        expect(msgs[0]).not.toContain('옛 하위필지');
     });
 });
 

@@ -2728,7 +2728,11 @@ class SoilSampleManager extends window.BaseSampleManager {
             const more = lostAll.length > 5 ? `\n  외 ${lostAll.length - 5}건` : '';
             const staleNote = plan.stale.length > 0
                 ? `\n(예전 수정에서 남은 결과 ${plan.stale.length}건 포함 — 새로 넣은 작물에 붙지 않도록 함께 지웁니다)` : '';
-            if (!confirm(`지우거나 바꾼 작물·필지·하위 지번의 검정결과 ${lostAll.length}건은 이을 행이 없어 저장하면 지워집니다.\n`
+            // 사용자가 작물을 건드리지 않아도 뜬다 — 옛 꼬리표 이관이 겹친 작물을 합치거나 빈 하위 지번 행을 없앨 때
+            const why = plan.lost.length > 0 ? '\n저장 뒤에는 이 결과를 이어받을 작물·필지·하위 지번 행이 없습니다.' : '';
+            const migrateNote = oldLogs.some(l => window.SubLotIdentity?.needsMigration?.(l?.parcels))
+                ? '\n(이 접수의 옛 하위필지 배정을 정리하면서 작물 자리가 바뀝니다)' : '';
+            if (!confirm(`저장하면 아래 검정결과 ${lostAll.length}건이 지워집니다.${why}${migrateNote}\n`
                 + `${list}${more}${staleNote}\n\n저장할까요? (취소하면 접수와 검정결과 모두 그대로입니다)`)) {
                 return false;
             }

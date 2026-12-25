@@ -27,6 +27,7 @@ beforeAll(async () => {
     globalThis.escapeHTML = window.escapeHTML
     await import('../../src/soil/soil-log-record.js')
     await import('../../src/soil/sample-bundle.js') // 한 시료 묶음 (SLS-1-312) — 런타임 entry와 같이 먼저 싣는다
+    await import('../../src/soil/soil-result-remap.js') // 결과 행 키 (SLS-1-314) — 런타임 entry와 같이 싣는다
     await import('../../src/soil/soil-script.js')
 })
 

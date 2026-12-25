@@ -15,6 +15,7 @@ beforeAll(async () => {
     await import('../../src/soil/soil-log-record.js')
     await import('../../src/soil/reception-number.js')
     await import('../../src/soil/sample-bundle.js') // 한 시료 묶음 (SLS-1-312) — 런타임 entry와 같이 먼저 싣는다
+    await import('../../src/soil/soil-result-remap.js') // 결과 행 키 (SLS-1-314) — 런타임 entry와 같이 싣는다
     await import('../../src/soil/soil-script.js')
 })
 
@@ -137,10 +138,10 @@ describe('저장 — 세 경로', () => {
     let m
     beforeEach(() => { m = createManager() })
 
-    it('단건 수정: Y를 복원해 무변경 저장하면 Y, 미동의로 바꾸면 N을 명시적으로 쓴다', () => {
+    it('단건 수정: Y를 복원해 무변경 저장하면 Y, 미동의로 바꾸면 N을 명시적으로 쓴다', async () => {
         m.sampleLogs = [log({ heuktoramOptionalConsent: 'Y', groupId: undefined })]
         m.populateFormForEdit(m.sampleLogs[0])
-        m._submitSingleEdit([parcel()], formData(m))
+        await m._submitSingleEdit([parcel()], formData(m))
         expect(m.sampleLogs[0].heuktoramOptionalConsent).toBe('Y')
         // 저장 뒤 cancelEditMode가 빈 접수 폼으로 돌린다 — 다음 접수에 동의가 넘어가면 안 된다
         expect(checked()).toBe('N')
@@ -148,11 +149,11 @@ describe('저장 — 세 경로', () => {
         m.populateFormForEdit(m.sampleLogs[0])
         expect(checked()).toBe('Y')
         choose('N')
-        m._submitSingleEdit([parcel()], formData(m))
+        await m._submitSingleEdit([parcel()], formData(m))
         expect(m.sampleLogs[0]).toHaveProperty('heuktoramOptionalConsent', 'N')
     })
 
-    it('그룹 수정: 폼 값이 그룹 전 멤버에 같은 값으로 저장된다 (섞인 그룹은 N으로 맞춰진다)', () => {
+    it('그룹 수정: 폼 값이 그룹 전 멤버에 같은 값으로 저장된다 (섞인 그룹은 N으로 맞춰진다)', async () => {
         const old = [
             log({ id: 'g1', receptionNumber: '701', groupId: 'grp-7', parcelIndex: 1, totalParcels: 2, heuktoramOptionalConsent: 'Y' }),
             log({ id: 'g2', receptionNumber: '702', groupId: 'grp-7', parcelIndex: 2, totalParcels: 2, heuktoramOptionalConsent: 'N' }),
@@ -162,14 +163,14 @@ describe('저장 — 세 경로', () => {
         expect(checked()).toBe('N')
         m.receptionNumberInput.value = '701'
         // 화면의 필지 카드처럼 원래 레코드를 단다 — 그룹 수정은 카드가 가리키는 레코드만 잇는다 (SLS-1-312)
-        m._submitGroupEdit([parcel({ origLogIds: ['g1'] }), parcel({ id: 'p2', lotAddress: '내성리 200', origLogIds: ['g2'] })], formData(m))
+        await m._submitGroupEdit([parcel({ origLogIds: ['g1'] }), parcel({ id: 'p2', lotAddress: '내성리 200', origLogIds: ['g2'] })], formData(m))
         expect(m.sampleLogs.map(l => [l.id, l.heuktoramOptionalConsent])).toEqual([['g1', 'N'], ['g2', 'N']])
 
         const now = m.sampleLogs.map(l => ({ ...l }))
         m.populateFormForGroupEdit(now)
         choose('Y')
         m.receptionNumberInput.value = '701'
-        m._submitGroupEdit([parcel({ origLogIds: ['g1'] }), parcel({ id: 'p2', lotAddress: '내성리 200', origLogIds: ['g2'] })], formData(m))
+        await m._submitGroupEdit([parcel({ origLogIds: ['g1'] }), parcel({ id: 'p2', lotAddress: '내성리 200', origLogIds: ['g2'] })], formData(m))
         expect(m.sampleLogs.map(l => l.heuktoramOptionalConsent)).toEqual(['Y', 'Y'])
     })
 

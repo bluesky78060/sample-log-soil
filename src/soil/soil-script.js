@@ -550,7 +550,8 @@ class SoilSampleManager extends window.BaseSampleManager {
     // Override: saveLogs (soil-specific: sessionStorage)
     // ========================================
 
-    async saveLogs() {
+    /** @param {{fileIfLocalFails?: boolean}} [opts] false = 로컬 저장이 실패하면 자동저장 파일도 쓰지 않는다(호출자가 되돌린다) */
+    async saveLogs({ fileIfLocalFails = true } = {}) {
         const yearStorageKey = this.getStorageKey(this.selectedYear);
         this.listViewStale = true;
         this._firebaseCache.delete(this.selectedYear);  // PER-9: 캐시 무효화
@@ -586,7 +587,8 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         // 자동 저장 실행
         const autoSaveEnabled = localStorage.getItem('soilAutoSaveEnabled') === 'true';
-        if (autoSaveEnabled && (window.isElectron ? this.FileAPI?.autoSavePath : this.autoSaveFileHandle)) {
+        if (autoSaveEnabled && (window.isElectron ? this.FileAPI?.autoSavePath : this.autoSaveFileHandle)
+            && (fileIfLocalFails || !this._localSaveFailed)) {
             this.autoSaveToFile();
         }
 
@@ -770,6 +772,23 @@ class SoilSampleManager extends window.BaseSampleManager {
     // Override: deleteSample (soil-specific: inline Firebase delete)
     // ========================================
 
+    /** 지운 레코드가 고치던 레코드(그룹 수정이면 그 구성원)면 수정을 취소한다 — 남기면 저장할 때 되살아난다 */
+    _cancelEditIfDeleted(ids) {
+        const gone = new Set(ids.map(String));
+        if (gone.has(String(this.editingLogId)) || (this.editingGroupLogs || []).some(l => gone.has(String(l.id)))) {
+            this.cancelEditMode();
+        }
+    }
+
+    /** 다른 연도로 가면 고치던 수정을 버린다 — 남기면 이전 연도의 그룹을 새 연도에 저장한다 */
+    syncYearSelects(newYear) {
+        if (String(newYear) !== String(this.selectedYear) && (this.editingLogId || this.editingGroupId)) {
+            this.cancelEditMode();
+            this.showToast('연도를 바꿔 고치던 수정을 취소했습니다.', 'info');
+        }
+        super.syncYearSelects(newYear);
+    }
+
     async deleteSample(id, receptionNumber = null) {
         const beforeCount = this.sampleLogs.length;
         const removed = this.sampleLogs.find(log => String(log.id) === String(id));
@@ -787,10 +806,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         // Firebase에서도 삭제
         this.firebaseDeleteRecords(id);
 
-        // 삭제한 항목이 수정 중이던 항목이면 수정 모드 취소
-        if (String(this.editingLogId) === String(id)) {
-            this.cancelEditMode();
-        }
+        this._cancelEditIfDeleted([id]);
 
         // 삭제된 접수번호의 기본번호를 입력란에 세팅 (재입력 편의)
         if (receptionNumber && this.receptionNumberInput) {
@@ -823,10 +839,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         // Firebase에서도 삭제
         this.firebaseDeleteRecords(deleteIds);
 
-        // 수정 중이던 항목이 삭제 그룹에 포함되면 수정 모드 취소
-        if (deleteIds.map(String).includes(String(this.editingLogId))) {
-            this.cancelEditMode();
-        }
+        this._cancelEditIfDeleted(deleteIds);
 
         // 삭제된 접수번호를 입력란에 세팅하여 재입력 편의 제공
         if (baseReceptionNumber && this.receptionNumberInput) {
@@ -881,10 +894,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         await this.saveLogs();
         this.filterAndRenderLogs();
         this.firebaseDeleteRecords(deleteIds);
-        if (idSet.has(String(this.editingLogId))
-            || (this.editingGroupLogs || []).some(l => idSet.has(String(l.id)))) {
-            this.cancelEditMode();
-        }
+        this._cancelEditIfDeleted(deleteIds);
         if (!this._localSaveFailed) this.showToast(`묶음 ${members.length}건이 삭제되었습니다.`, 'success');
     }
 
@@ -1060,6 +1070,8 @@ class SoilSampleManager extends window.BaseSampleManager {
      * (동일 버그가 세 호출부에서 반복 발생해 SLS-1-176에서 공유 헬퍼로 통합)
      */
     _resetFormPreservingSelects() {
+        // 폼을 비우면 기다리던 수정 저장도 무효다 — 수정 취소와 상단 「초기화」가 여기를 지난다(수정 열기는 따로 올린다)
+        this._editSession = (this._editSession || 0) + 1;
         const prevLandClass1 = this.getCurrentLandClass1();
         this.form.reset();
         const yearSelect = document.getElementById('yearSelect');
@@ -1847,7 +1859,10 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         if (cropName && cropArea) {
             if (parcel.crops.length === 0) {
-                parcel.crops.push({ name: cropName, area: cropArea, code: '', unit: unit });
+                const crop = { name: cropName, area: cropArea, code: '', unit: unit };
+                // 칸을 비웠다 다시 쓴 첫 작물은 그 작물이다 — 결과 행을 잇는다 (SLS-1-314)
+                if (parcel._vacantResultKey) { crop._resultKey = parcel._vacantResultKey; delete parcel._vacantResultKey; }
+                parcel.crops.push(crop);
             } else {
                 parcel.crops[0].name = cropName;
                 parcel.crops[0].area = cropArea;
@@ -1855,6 +1870,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             }
         } else {
             if (parcel.crops.length === 1 && (!parcel.crops[0].name || !parcel.crops[0].area)) {
+                if (parcel.crops[0]._resultKey) parcel._vacantResultKey = parcel.crops[0]._resultKey;
                 parcel.crops = [];
             }
         }
@@ -2012,10 +2028,15 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
     }
 
+    /** 하위 지번은 문자열(옛 자료)이거나 { lotAddress, crops } 객체다 — 수정 화면은 문자열도 객체로 연다 (SLS-1-314) */
+    _subLotAddress(lot) {
+        return typeof lot === 'string' ? lot : (lot?.lotAddress || '');
+    }
+
     getSubLotLabel(subLotTarget, parcel) {
         if (!subLotTarget || subLotTarget === 'all') return '';
         if (!parcel.subLots || parcel.subLots.length === 0) return '';
-        const idx = parcel.subLots.indexOf(subLotTarget);
+        const idx = parcel.subLots.map(this._subLotAddress).indexOf(subLotTarget);
         if (idx >= 0) {
             return `[${subLotTarget}]`;
         }
@@ -2043,7 +2064,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         const options = [{ value: 'all', label: '전체 (상위 필지 전체)' }];
         if (parcel.subLots && parcel.subLots.length > 0) {
             parcel.subLots.forEach((lot, idx) => {
-                options.push({ value: lot, label: `하위 ${idx + 1}: ${lot}` });
+                const addr = this._subLotAddress(lot);
+                options.push({ value: addr, label: `하위 ${idx + 1}: ${addr}` });
             });
         }
         return options;
@@ -2244,6 +2266,15 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (this.cropAreaModal) this.cropAreaModal.classList.remove('hidden');
     }
 
+    /** 결과 행 키를 아직 아무도 안 든 첫 작물에 준다. 이미 누가 들고 있으면 주지 않는다 */
+    _inheritVacantResultKey(crops, key) {
+        if (crops.some(c => c._resultKey === key)) return false;
+        const target = crops.find(c => !c._resultKey);
+        if (!target) return false;
+        target._resultKey = key;
+        return true;
+    }
+
     confirmCropArea() {
         const validCrops = this.tempCropAreas.filter(c => c.name.trim() && c.area).map((crop, idx) => {
             const unitToggle = document.getElementById(`area-unit-modal-${idx}`);
@@ -2258,7 +2289,13 @@ class SoilSampleManager extends window.BaseSampleManager {
                     const lotAddress = parcel.subLots[this.currentSubLotIndex];
                     parcel.subLots[this.currentSubLotIndex] = { lotAddress: lotAddress, crops: [] };
                 }
-                parcel.subLots[this.currentSubLotIndex].crops = validCrops;
+                const sub = parcel.subLots[this.currentSubLotIndex];
+                // 작물 없던 하위 지번의 결과는 처음 넣은 작물이 잇는다 (SLS-1-314)
+                if (sub._resultKey && validCrops.length > 0) {
+                    this._inheritVacantResultKey(validCrops, sub._resultKey);
+                    delete sub._resultKey;
+                }
+                sub.crops = validCrops;
             }
             this.updateSubLotsDisplay(this.currentSubLotParcelId);
             this.updateParcelSummary(this.currentSubLotParcelId);
@@ -2267,6 +2304,10 @@ class SoilSampleManager extends window.BaseSampleManager {
             this.currentSubLotIndex = null;
         } else {
             const parcel = this.parcels.find(p => p.id === this.currentParcelIdForCrop);
+            // 이름 없는 자리 작물(작물 없던 지번)이나 비워 둔 첫 작물의 결과는 처음 넣은 작물이 잇는다 (SLS-1-314)
+            const vacant = parcel._vacantResultKey
+                || parcel.crops.find(c => !(c.name || '').trim() && c._resultKey)?._resultKey;
+            if (vacant && this._inheritVacantResultKey(validCrops, vacant)) delete parcel._vacantResultKey;
             parcel.crops = validCrops;
             this._syncFirstCropInputs(parcel);
             this.updateCropsAreaDisplay(this.currentParcelIdForCrop);
@@ -2296,8 +2337,23 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 한 시료 묶음 (SLS-1-312) — 아무것도 바꾸기 전에 검사한다. 단건 수정은 묶음을 고르지 않는다.
         if (!this.editingLogId && !this.checkBundleSelection(validParcels)) return;
 
-        if (this.editingGroupId) return this._submitGroupEdit(validParcels, formData);
-        if (this.editingLogId) return this._submitSingleEdit(validParcels, formData);
+        // 수정 저장은 결과를 옮기느라 비동기다 — 끝나기 전에 다시 누르면 같은 수정이 두 번 들어간다
+        if (this.editingGroupId || this.editingLogId) {
+            const session = this._editSession;
+            if (this._savingEdit) {
+                if (this._savingEditSession === session) return this._savingEdit;
+                // 취소한 이전 수정의 저장이 아직 결과를 읽는 중이다(곧 중단된다). 줄 세우지 않는다 —
+                // 기다리는 사이 폼을 더 고치면 누른 때와 나중 값이 섞인다 (sample-log-electron 과 같은 동작)
+                this.showToast('이전 저장이 아직 끝나지 않았습니다. 잠시 뒤 다시 저장하세요.', 'warning');
+                return;
+            }
+            const run = this.editingGroupId
+                ? this._submitGroupEdit(validParcels, formData)
+                : this._submitSingleEdit(validParcels, formData);
+            this._savingEdit = run.finally(() => { this._savingEdit = null; });
+            this._savingEditSession = session;
+            return this._savingEdit;
+        }
         return this._submitNewRegistration(validParcels, formData);
     }
 
@@ -2513,7 +2569,81 @@ class SoilSampleManager extends window.BaseSampleManager {
         return false;
     }
 
-    _submitGroupEdit(validParcels, formData) {
+    /**
+     * 수정 저장 전에 검정결과를 새 행 키로 옮긴다 (SLS-1-314). 대장을 바꾸기 **전에** 부른다.
+     * 옮길 곳이 없는 결과가 있거나 결과 저장소를 못 열면 확인창 — 취소하면 대장·결과 모두 그대로다.
+     * 결과는 이 PC의 저장소에만 있다(클라우드 동기화 대상이 아니다).
+     * @param {Function} stillValid 읽는 사이 연도·수정 대상이 바뀌지 않았는가
+     * @returns {Promise<false|{changed:boolean, undo:Function}>} false = 저장 중단. undo는 대장 저장이 실패했을 때 결과를 되돌린다
+     */
+    async _moveResultsFor(oldLogs, newLogs, stillValid) {
+        const RR = window.SoilResultRemap;
+        const year = this.selectedYear;
+        const none = { changed: false, undo: async () => true };
+        const { map, store } = await RR.readResults(year);
+        if (!stillValid()) return false;
+        const plan = RR.plan(oldLogs, newLogs, map);
+        if (plan.noop) return none;
+
+        if (!map) {
+            return confirm('검정결과 저장소를 열지 못해 검정결과를 새 작물·지번 자리로 옮기지 못합니다.\n'
+                + '그대로 저장하면 이 접수의 검정결과가 다른 작물에 붙거나 빈칸이 될 수 있습니다.\n'
+                + '저장할까요? (취소하면 접수와 검정결과 모두 그대로입니다)') ? none : false;
+        }
+        const diverged = store === 'idb' ? RR.mirrorDiff(year, plan.expected) : [];
+        if (diverged.length > 0 && !confirm(`옮길 검정결과 중 ${diverged.length}행은 이 PC의 기본 저장소와 백업 사본의 값이 달라 어느 쪽이 최신인지 알 수 없습니다.\n`
+            + '저장하면 흙토람 화면에 보이는 값(기본 저장소)으로 옮기고 백업 사본의 값은 지워집니다.\n'
+            + '저장할까요? (취소하면 접수와 검정결과 모두 그대로입니다)')) {
+            return false;
+        }
+        const lostAll = [...plan.lost, ...plan.stale];
+        if (lostAll.length > 0) {
+            const list = lostAll.slice(0, 5).map(x => `  - ${x.label}`).join('\n');
+            const more = lostAll.length > 5 ? `\n  외 ${lostAll.length - 5}건` : '';
+            const staleNote = plan.stale.length > 0
+                ? `\n(예전 수정에서 남은 결과 ${plan.stale.length}건 포함 — 새로 넣은 작물에 붙지 않도록 함께 지웁니다)` : '';
+            if (!confirm(`지우거나 바꾼 작물·필지·하위 지번의 검정결과 ${lostAll.length}건은 이을 행이 없어 저장하면 지워집니다.\n`
+                + `${list}${more}${staleNote}\n\n저장할까요? (취소하면 접수와 검정결과 모두 그대로입니다)`)) {
+                return false;
+            }
+        }
+        if (!stillValid()) return false; // 확인창이 떠 있는 동안은 바뀔 수 없지만, 읽기 뒤 확인 전 경로를 막는다
+        if (!RR.beginMove(year)) { // 접수를 쓰거나 되돌릴 때까지 — release 는 호출자가 한다
+            this.showToast('저장 공간이 가득 차 검정결과를 옮기지 못해 저장하지 않았습니다.', 'error');
+            return false;
+        }
+        const res = await RR.commit(year, store, plan.expected, plan.patch);
+        if (res.ok) {
+            const back = RR.inverse(plan.expected, plan.patch);
+            return {
+                changed: true,
+                undo: async () => (await RR.commit(year, store, back.expected, back.patch)).ok,
+                release: () => RR.endMove(year)
+            };
+        }
+        RR.endMove(year);
+        if (res.conflict) {
+            this.showToast('다른 창에서 검정결과가 바뀌었습니다. 아무것도 저장하지 않았으니 다시 저장해 주세요.', 'warning');
+        } else {
+            (window.logger?.error || console.error)('검정결과 이동 실패:', res.error);
+            this.showToast('검정결과를 옮기지 못해 저장하지 않았습니다. 다시 시도해 주세요.', 'error');
+        }
+        return false;
+    }
+
+    /**
+     * 결과를 옮긴 뒤 대장 저장을 마치지 못했을 때 — 결과를 되돌리고 알린다.
+     * 결과만 옮겨진 채로 두면 다시 열 때 옛 대장의 작물에 옮긴 결과가 붙는다.
+     */
+    async _abortAfterResultsMoved(moved, reason) {
+        const ok = await moved.undo();
+        moved.release?.();
+        this.showToast(ok
+            ? `${reason} 수정을 저장하지 않았고 검정결과도 되돌렸습니다.`
+            : `${reason} 수정을 저장하지 않았습니다. 검정결과를 되돌리지 못했으니 흙토람 화면에서 확인해 주세요.`, 'error');
+    }
+
+    async _submitGroupEdit(validParcels, formData) {
         const baseReceptionNumber = formData.get('receptionNumber');
         const { isFillNumber, baseNumber } = this._parseReceptionNumber(baseReceptionNumber);
 
@@ -2523,34 +2653,49 @@ class SoilSampleManager extends window.BaseSampleManager {
         const groupId = this.editingGroupId;
         const bundleIds = this._groupEditBundleIds(validParcels, groupId);
 
-        // 기존 그룹 레코드 모두 제거
-        this.sampleLogs = this.sampleLogs.filter(l => l.groupId !== groupId);
-
-        // 새 레코드 생성 (필지 수 × 작물 수에 맞춰, 기존 ID 보존)
-        const newLogs = this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds });
-
-        newLogs.forEach(log => {
-            delete log.addressVerified; // 주소 편집 시 검증 초기화
-            this.sampleLogs.push(log);
-        });
-        this.saveLogs(); // localStorage 먼저 (ID 할당 보장)
+        // 새 레코드 생성 (필지 수 × 작물 수에 맞춰, 기존 ID 보존) — 대장은 확인창·결과 이동이 끝난 뒤 바꾼다
+        // 깊은 사본 — 결과를 옮기는 사이 폼을 고쳐도(하위 지번 객체는 폼과 공유) 계산한 배치와 저장본이 같다
+        const builtLogs = JSON.parse(JSON.stringify(
+            this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds })));
+        builtLogs.forEach(log => { delete log.addressVerified; }); // 주소 편집 시 검증 초기화
 
         // Firebase: 삭제된 레코드 제거 + 새 레코드 저장
-        const newIds = new Set(newLogs.map(l => l.id));
+        const newIds = new Set(builtLogs.map(l => l.id));
         const removedIds = oldGroupLogs.filter(l => !newIds.has(l.id)).map(l => l.id);
 
         // SLS-1-123 (SAMPL-1-82 백포트): 빈 필지주소/빈 작물명이 필터되면 해당 멤버가
-        // removedIds에 포함돼 조용히 삭제된다. 삭제 전 사용자에게 확인 — 취소 시 원본 복원.
+        // removedIds에 포함돼 조용히 삭제된다. 삭제 전 사용자에게 확인.
         if (removedIds.length > 0 &&
             !confirm(`기존 ${oldGroupLogs.length}건 중 ${removedIds.length}건이 삭제됩니다. (빈 필지 주소 또는 빈 작물명이 있으면 해당 항목이 제외됩니다.) 계속하시겠습니까?`)) {
-            this.sampleLogs = this.sampleLogs.filter(l => l.groupId !== groupId); // 방금 추가한 새 레코드 제거
-            this.sampleLogs.push(...oldGroupLogs);                                // 원본 그룹 복원
-            this.saveLogs(); // 위에서 이미 새 상태가 저장됐으므로 localStorage도 원본으로 되돌림
             this.cancelEditMode();
             this.filterAndRenderLogs();
             this.switchView('list');
             return;
         }
+        const year = this.selectedYear;
+        const session = this._editSession;
+        const stillValid = () => this.selectedYear === year && this.editingGroupId === groupId && this._editSession === session
+            && oldGroupLogs.every(o => this.sampleLogs.some(l => l.id === o.id));
+        const moved = await this._moveResultsFor(oldGroupLogs, builtLogs, stillValid);
+        if (!moved) {
+            if (!stillValid()) this.showToast('저장하는 사이 연도나 수정 대상이 바뀌어 저장하지 않았습니다.', 'warning');
+            return;
+        }
+        if (!stillValid()) return this._abortAfterResultsMoved(moved, '저장하는 사이 연도나 수정 대상이 바뀌어');
+
+        const newLogs = builtLogs.map(l => window.SoilResultRemap.stripTags(l));
+        const beforeLogs = this.sampleLogs;
+        this.sampleLogs = this.sampleLogs.filter(l => l.groupId !== groupId);
+        this.sampleLogs.push(...newLogs);
+        // 결과를 옮겼으면 로컬 저장이 실패할 때 파일에도 쓰지 않는다 — 되돌릴 저장과 파일 쓰기가 경합한다
+        this.saveLogs({ fileIfLocalFails: !moved.changed }); // localStorage 먼저 (ID 할당 보장)
+        // 용량 초과여도 결과를 안 옮긴 수정은 예전처럼 계속한다 (SLS-1-198 — 클라우드·파일이 받는다)
+        if (this._localSaveFailed && moved.changed) {
+            this.sampleLogs = beforeLogs; // 저장소엔 아직 이전 대장이 있다
+            this.updateRecordCount();
+            return this._abortAfterResultsMoved(moved, '저장 공간이 가득 차');
+        }
+        moved.release?.();
 
         // 지운 지번 때문에 접수 밖 번호 하나만 남은 묶음은 푼다 — 삭제 경로들과 같은 규칙 (SLS-1-312).
         // 확인창 뒤에 한다: 취소하면 접수 밖 레코드까지 되돌릴 방법이 없다.
@@ -2598,7 +2743,7 @@ class SoilSampleManager extends window.BaseSampleManager {
     /**
      * 단일 수정 모드: 한 레코드를 폼 값으로 갱신.
      */
-    _submitSingleEdit(validParcels, formData) {
+    async _submitSingleEdit(validParcels, formData) {
         const logIndex = this.sampleLogs.findIndex(l => l.id === this.editingLogId);
         if (logIndex === -1) {
             this.showToast('수정할 데이터를 찾을 수 없습니다.', 'error');
@@ -2651,11 +2796,35 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
 
         delete updatedLog.addressVerified; // 주소 편집 시 검증 초기화
-        this.sampleLogs[logIndex] = updatedLog;
-        this.persistRecords(updatedLog);
+        // 깊은 사본 — 결과를 옮기는 사이 폼을 고쳐도(하위 지번 객체는 폼과 공유) 계산한 배치와 저장본이 같다
+        const builtLog = JSON.parse(JSON.stringify(updatedLog));
+        const year = this.selectedYear;
+        const editingId = this.editingLogId;
+        const session = this._editSession;
+        const stillValid = () => this.selectedYear === year && this.editingLogId === editingId
+            && this._editSession === session && this.sampleLogs.some(l => l.id === existingLog.id);
+        const moved = await this._moveResultsFor([existingLog], [builtLog], stillValid);
+        if (!moved) {
+            if (!stillValid()) this.showToast('저장하는 사이 연도나 수정 대상이 바뀌어 저장하지 않았습니다.', 'warning');
+            return;
+        }
+        if (!stillValid()) return this._abortAfterResultsMoved(moved, '저장하는 사이 연도나 수정 대상이 바뀌어');
+        // 결과를 옮기는 사이 동기화 등으로 배열이 바뀌었을 수 있다 — 위치를 다시 찾는다
+        const at = this.sampleLogs.findIndex(l => l.id === existingLog.id);
+        const savedLog = window.SoilResultRemap.stripTags(builtLog);
+        const previous = this.sampleLogs[at];
+        this.sampleLogs[at] = savedLog;
+        this.saveLogs({ fileIfLocalFails: !moved.changed }); // 그룹 수정과 같은 이유
+        if (this._localSaveFailed && moved.changed) { // SLS-1-198: 결과를 안 옮긴 수정은 계속한다
+            this.sampleLogs[at] = previous;
+            this.updateRecordCount();
+            return this._abortAfterResultsMoved(moved, '저장 공간이 가득 차');
+        }
+        moved.release?.();
+        this.firebaseSaveRecords(savedLog);
         this.cancelEditMode();
         this.filterAndRenderLogs();
-        this.validateAndMarkLogs([updatedLog]).catch(err => // 편집 후 재검증 (백그라운드)
+        this.validateAndMarkLogs([savedLog]).catch(err => // 편집 후 재검증 (백그라운드)
             (window.logger?.error || console.error)('VWORLD 재검증 오류:', err)
         );
         this.showToast('수정이 완료되었습니다.', 'success');
@@ -2833,7 +3002,17 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.resetBundleState();
     }
 
+    /** 단건 수정 카드의 작물 사본 — 원래 결과 행 키를 단다 (SLS-1-314) */
+    _editCropsOf(log, parcel, pi, singleParcel) {
+        const R = window.SoilLogRecord || {};
+        let crops = parcel.crops || [];
+        if (crops.length === 0 && singleParcel && R.cropsFromDisplay) crops = R.cropsFromDisplay(log);
+        const RR = window.SoilResultRemap;
+        return RR.tagCrops(crops, RR.rowKeySet(log), log.id, pi);
+    }
+
     populateFormForEdit(log) {
+        this._editSession = (this._editSession || 0) + 1;
         this.editingLogId = log.id;
         this._clearGroupEditState();
 
@@ -2906,17 +3085,14 @@ class SoilSampleManager extends window.BaseSampleManager {
             // crops/lotAddress 폴백은 단일 필지 로그에서만 — 최상위 cropsDisplay/area/lotAddress는
             // 레코드 단위 권위필드라 다필지 레코드에선 어느 필지 것인지 모호(방어적 게이트)
             const singleParcel = log.parcels.length === 1;
-            log.parcels.forEach(parcel => {
+            log.parcels.forEach((parcel, pi) => {
                 const parcelId = `parcel-${this.parcelIdCounter++}`;
-                let crops = parcel.crops ? parcel.crops.map(c => ({ ...c })) : [];
-                if (crops.length === 0 && singleParcel && R.cropsFromDisplay) {
-                    crops = R.cropsFromDisplay(log);
-                }
+                const crops = this._editCropsOf(log, parcel, pi, singleParcel);
                 const newParcel = {
                     id: parcelId,
                     lotAddress: parcel.lotAddress || (singleParcel ? (log.lotAddress || '') : ''),
                     isMountain: parcel.isMountain || false,
-                    subLots: parcel.subLots ? [...parcel.subLots] : [],
+                    subLots: window.SoilResultRemap.tagSubLots(parcel.subLots, log.id, pi),
                     crops,
                     category: R.resolveParcelCategory ? R.resolveParcelCategory(parcel.category, log) : (parcel.category || ''),
                     purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, log) : (parcel.purpose || ''),
@@ -2927,6 +3103,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             });
         } else {
             this.addParcel();
+            this.parcels[0]._vacantResultKey = window.SoilResultRemap.bareKey(log.id); // 필지 없던 레코드의 결과 행
             if (log.lotAddress) {
                 this.parcels[0].lotAddress = log.lotAddress;
                 const lotInput = document.querySelector(`.lot-address-input[data-id="${this.parcels[0].id}"]`);
@@ -2956,6 +3133,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         const firstLog = groupLogs[0];
 
         // 그룹 수정 모드 플래그
+        this._editSession = (this._editSession || 0) + 1;
         this.editingLogId = null;
         this.editingGroupId = firstLog.groupId;
         this.editingGroupLogs = groupLogs;
@@ -3081,23 +3259,27 @@ class SoilSampleManager extends window.BaseSampleManager {
             // 같은 필지의 여러 작물을 합침 — 멤버 로그의 parcels[0].crops가 비면
             // 최상위 cropsDisplay/area로 보강(방어적, 멤버 로그마다 호출 → 분할 모드 정확)
             const mergedCrops = [];
+            const RR = window.SoilResultRemap;
             logsForParcel.forEach(log => {
                 const logParcel = log.parcels?.[0];
                 let crops = (logParcel && logParcel.crops) ? logParcel.crops : [];
                 if (crops.length === 0 && R.cropsFromDisplay) {
                     crops = R.cropsFromDisplay(log);
                 }
-                // 저장 때 작물이 제 레코드를 잇는 근거 (_existingLogPicker). 레코드에는 남기지 않는다
-                crops.forEach(c => mergedCrops.push({ ...c, origLogId: String(log.id) }));
+                // 저장 때 작물이 제 레코드(_existingLogPicker)와 제 결과 행(SLS-1-314)을 잇는 근거. 레코드에는 남기지 않는다
+                RR.tagCrops(crops, RR.rowKeySet(log), log.id, 0)
+                    .forEach(c => mergedCrops.push({ ...c, origLogId: String(log.id) }));
             });
+            const repKey = RR.mainKey(parcelRepLog.id, 0, 0);
 
             const parcelId = `parcel-${this.parcelIdCounter++}`;
             const newParcel = {
                 id: parcelId,
                 lotAddress: parcel.lotAddress || parcelRepLog.lotAddress || '',
                 isMountain: parcel.isMountain || false,
-                subLots: parcel.subLots ? [...parcel.subLots] : [],
-                crops: mergedCrops.length > 0 ? mergedCrops : [{ name: '', area: '', origLogId: String(parcelRepLog.id) }],
+                subLots: RR.tagSubLots(parcel.subLots, parcelRepLog.id, 0),
+                crops: mergedCrops.length > 0 ? mergedCrops : [{ name: '', area: '', origLogId: String(parcelRepLog.id),
+                    ...(RR.rowKeySet(parcelRepLog).has(repKey) ? { _resultKey: repKey } : {}) }],
                 category: R.resolveParcelCategory ? R.resolveParcelCategory(parcel.category, parcelRepLog) : (parcel.category || ''),
                 purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, parcelRepLog) : (parcel.purpose || ''),
                 note: parcel.note || ''
@@ -5306,7 +5488,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 if (dissolved.length) this.firebaseSaveRecords(dissolved);
                 this.filterAndRenderLogs();
                 if (this.selectAllCheckbox) { this.selectAllCheckbox.checked = false; this.selectAllCheckbox.indeterminate = false; }
-                if (selectedIds.map(String).includes(String(this.editingLogId))) this.cancelEditMode();
+                this._cancelEditIfDeleted(selectedIds);
                 this.showToast(`${selectedIds.length}건이 삭제되었습니다.`, 'success');
             });
         }
@@ -5555,7 +5737,14 @@ class SoilSampleManager extends window.BaseSampleManager {
         SampleUtils.setupJSONLoadHandler({
             inputElement: loadJsonInput,
             getData: () => this.sampleLogs,
-            setData: (data) => { this.sampleLogs = data; },
+            setData: (data) => {
+                // 같은 ID 로 들어와도 고치던 폼은 옛 기록 기준이다 — 남기면 저장할 때 가져온 기록을 덮는다
+                if (this.editingLogId || this.editingGroupId) {
+                    this.cancelEditMode();
+                    this.showToast('가져오기로 대장이 바뀌어 고치던 수정을 취소했습니다.', 'info');
+                }
+                this.sampleLogs = data;
+            },
             saveData: () => { this.saveLogs(); this.firebaseBatchSync(); },
             renderData: () => this.filterAndRenderLogs(),
             showToast: (msg, type) => this.showToast(msg, type),

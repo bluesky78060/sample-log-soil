@@ -23,6 +23,7 @@ beforeAll(async () => {
     // 폴백 헬퍼(window.SoilLogRecord)
     await import('../../src/soil/soil-log-record.js')
     await import('../../src/soil/sample-bundle.js') // 한 시료 묶음 (SLS-1-312) — 런타임 entry와 같이 먼저 싣는다
+    await import('../../src/soil/soil-result-remap.js') // 결과 행 키 (SLS-1-314) — 런타임 entry와 같이 싣는다
     await import('../../src/soil/soil-script.js')
 })
 
@@ -92,7 +93,7 @@ describe('populateFormForEdit — 단일 필지(비그룹) 레코드', () => {
         expect(p.category).toBe('논')      // 구분: 필지값 우선
         expect(p.purpose).toBe('유기')     // 용도: 필지값 우선
         expect(p.lotAddress).toBe('경북 봉화군 1')
-        expect(p.crops).toEqual([{ name: '벼', area: '300', unit: 'm2' }]) // 작물+면적
+        expect(p.crops).toEqual([{ name: '벼', area: '300', unit: 'm2', _resultKey: '11_0_c0' }]) // 작물+면적, 원래 결과 행 (SLS-1-314)
     })
 
     it('필지 crops가 비면 단일 필지에 한해 최상위 cropsDisplay/area로 폴백', () => {
@@ -156,12 +157,12 @@ describe('populateFormForGroupEdit — 그룹(동일 baseNumber) 레코드', () 
         expect(m.parcels[0].category).toBe('논')
         expect(m.parcels[0].purpose).toBe('유기')
         expect(m.parcels[0].lotAddress).toBe('필지1 주소')
-        expect(m.parcels[0].crops).toEqual([{ name: '벼', area: '100', origLogId: '21' }])
+        expect(m.parcels[0].crops).toEqual([{ name: '벼', area: '100', origLogId: '21', _resultKey: '21_0_c0' }])
 
         expect(m.parcels[1].category).toBe('밭')
         expect(m.parcels[1].purpose).toBe('GAP')
         expect(m.parcels[1].lotAddress).toBe('필지2 주소')
-        expect(m.parcels[1].crops).toEqual([{ name: '콩', area: '200', origLogId: '22' }])
+        expect(m.parcels[1].crops).toEqual([{ name: '콩', area: '200', origLogId: '22', _resultKey: '22_0_c0' }])
     })
 
     it('SLS-1-164 회귀: parcels[0]이 빈 stub이면 최상위 레코드값으로 폴백(소실 방지)', () => {

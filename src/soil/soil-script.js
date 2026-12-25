@@ -865,6 +865,10 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
     }
 
+    _isEditing() {
+        return !!(this.editingLogId || this.editingGroupId || (this.editingGroupLogs || []).length);
+    }
+
     /** 다른 연도로 가면 고치던 수정을 버린다 — 남기면 이전 연도의 그룹을 새 연도에 저장한다 */
     syncYearSelects(newYear) {
         if (String(newYear) !== String(this.selectedYear) && (this.editingLogId || this.editingGroupId)) {
@@ -893,8 +897,8 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         this._cancelEditIfDeleted([id]);
 
-        // 삭제된 접수번호의 기본번호를 입력란에 세팅 (재입력 편의)
-        if (receptionNumber && this.receptionNumberInput) {
+        // 삭제된 접수번호의 기본번호를 입력란에 세팅 (재입력 편의) — 다른 접수를 고치는 중이면 그 번호를 덮는다
+        if (receptionNumber && this.receptionNumberInput && !this._isEditing()) {
             const baseNumber = receptionNumber.split('-')[0];
             // 해당 기본번호가 더 이상 존재하지 않으면 입력란에 세팅
             const stillExists = this.sampleLogs.some(log =>
@@ -926,14 +930,13 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         this._cancelEditIfDeleted(deleteIds);
 
-        // 삭제된 접수번호를 입력란에 세팅하여 재입력 편의 제공
-        if (baseReceptionNumber && this.receptionNumberInput) {
-            this.receptionNumberInput.value = baseReceptionNumber;
-        }
+        // 삭제된 접수번호를 입력란에 세팅하여 재입력 편의 제공 — 다른 접수를 고치는 중이면 그 번호를 덮는다
+        const refill = !!baseReceptionNumber && !!this.receptionNumberInput && !this._isEditing();
+        if (refill) this.receptionNumberInput.value = baseReceptionNumber;
 
         // SLS-1-198: quota로 로컬 기록이 실패했으면 success 토스트 억제
         if (!this._localSaveFailed) {
-            this.showToast(`${groupLogs.length}건이 삭제되었습니다. 접수번호 ${baseReceptionNumber}번으로 재입력할 수 있습니다.`, 'success');
+            this.showToast(`${groupLogs.length}건이 삭제되었습니다.${refill ? ` 접수번호 ${baseReceptionNumber}번으로 재입력할 수 있습니다.` : ''}`, 'success');
         }
     }
 

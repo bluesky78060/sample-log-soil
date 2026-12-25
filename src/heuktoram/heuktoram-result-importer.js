@@ -155,6 +155,7 @@
          * @param {(row:Object) => Array} [cfg.getSiblingRows]  - 저장 시 함께 바뀌는 행 (SLS-1-312)
          * @param {(row:Object) => string} [cfg.bundleOf]       - 행의 묶음 id, 아니면 ''
          * @param {() => void} cfg.saveTestResults
+         * @param {() => number} [cfg.getGeneration]         - 행을 다시 짠 횟수, 미리보기와 다르면 저장하지 않는다
          * @param {() => void} [cfg.rerender]                - 저장 후 화면 재렌더 콜백
          * @param {Object} [cfg.headerAliases]               - 헤더 별칭 추가/덮어쓰기 (SLS-1-205)
          */
@@ -1068,6 +1069,7 @@
 
             this._markBundleConflicts(result);
 
+            result.generation = this.cfg.getGeneration?.();
             this._state.preview = result;
         }
 
@@ -1247,6 +1249,13 @@
         _commit() {
             const p = this._state.preview;
             if (!p) return;
+            // 미리보기 뒤 다른 창의 수정으로 행이 다시 짜였으면 미리보기의 행 키는 옛 자리다 (SLS-1-314)
+            if (p.generation !== this.cfg.getGeneration?.()) {
+                this._recomputePreview();
+                this._renderPreview();
+                window.showToast?.('⚠️ 다른 창에서 접수나 결과가 바뀌어 미리보기를 새로 만들었습니다. 확인 후 다시 저장하세요.', 'warning');
+                return;
+            }
             const apply = this.cfg.applyResult;
             const sync = this.cfg.syncToSiblings;
             const save = this.cfg.saveTestResults;

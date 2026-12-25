@@ -46,6 +46,9 @@ import './reception-group.js';
 import './sheet-name.js';
 // 한 시료 묶음 순수 로직 (soil-script.js 전 — window.SampleBundle 준비, SLS-1-312)
 import './sample-bundle.js';
+// 수정 저장 때 검정결과를 새 행 키로 옮긴다 — 흙토람 화면과 같은 저장소·같은 키 (SLS-1-314)
+import '../shared/analysis-db.js';
+import './soil-result-remap.js';
 
 // Main script
 import '../shared/table-scroll-anchor.js';  // SLS-1-278: 열이 늘고 줄어도 보던 열을 제자리에

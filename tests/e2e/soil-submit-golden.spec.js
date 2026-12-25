@@ -71,7 +71,7 @@ test.describe('폼 제출 골든 (SLS-1-137)', () => {
   });
 
   test('단일 수정 — 레코드 갱신 골든', async ({ page }) => {
-    const out = await page.evaluate(() => {
+    const out = await page.evaluate(async () => {
       const m = window.soilManager; const k = m.getStorageKey ? m.getStorageKey(m.selectedYear) : `soilSampleLogs_${new Date().getFullYear()}`;
       // 운영 레코드 전체 필드 — 단일수정이 보존해야 하는 필드(isComplete/businessRegNo/basePnu/gongik*) 포함
       const orig = { id: 'E1', groupId: 'G1', receptionNumber: '700', date: '2026-04-01', name: '기존자', phoneNumber: '010-0000-0000',
@@ -83,7 +83,7 @@ test.describe('폼 제출 골든 (SLS-1-137)', () => {
       window.__setForm(m, { receptionNumber: '700', date: '2026-05-05', name: '수정자', phoneNumber: '010-9999-8888',
         address: '경상북도 봉화군', subCategory: '밭', purpose: '유기', landClass1: '공익직불제', receptionMethod: '이메일', note: '수정됨' });
       m.parcels = [{ id: 'p9', lotAddress: '경상북도 봉화군 봉성면 동양리 10', isMountain: false, subLots: [], category: '밭', purpose: '유기', note: '', crops: [{ name: '사과', area: '500', unit: 'm2' }] }];
-      m.submitForm();
+      await m.submitForm(); // 수정 저장은 비동기다 (SLS-1-314)
       return window.__norm(m.sampleLogs);
     });
     expect(out).toEqual(GOLDEN_SINGLEEDIT);
@@ -91,7 +91,7 @@ test.describe('폼 제출 골든 (SLS-1-137)', () => {
 
   test('그룹 수정 — 기존 ID 보존 + commonData 갱신 골든', async ({ page }) => {
     page.on('dialog', (d) => d.accept()); // 그룹수정 삭제 confirm 수락(이 테스트에서만 발생 가능)
-    const out = await page.evaluate(() => {
+    const out = await page.evaluate(async () => {
       const m = window.soilManager; const k = m.getStorageKey ? m.getStorageKey(m.selectedYear) : `soilSampleLogs_${new Date().getFullYear()}`;
       const o1 = { id: 'E1', groupId: 'G1', receptionNumber: '503', date: '2026-04-01', name: '그룹주', subCategory: '논',
         purpose: '일반재배', landClass1: '농가의뢰', createdAt: '2026-04-01T00:00:00.000Z', isComplete: false,
@@ -106,7 +106,7 @@ test.describe('폼 제출 골든 (SLS-1-137)', () => {
         { id: 'p2', lotAddress: '경상북도 봉화군 봉화읍 해저리 12', isMountain: false, subLots: [], category: '밭', purpose: '유기', note: '', crops: [{ name: '양파', area: '150', unit: 'm2' }] },
       ];
       m.getCurrentLandClass1 = () => '공익직불제';
-      m.submitForm();
+      await m.submitForm();
       return { logs: window.__norm(m.sampleLogs), rawIds: m.sampleLogs.map((l) => l.id).sort() };
     });
     expect(out.rawIds).toEqual(GOLDEN_GROUPEDIT_IDS); // 기존 레코드 ID 보존

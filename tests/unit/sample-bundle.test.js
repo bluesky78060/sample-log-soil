@@ -13,6 +13,7 @@ beforeAll(async () => {
     await import('../../src/shared/address-parser.js')
     await import('../../src/soil/soil-log-record.js')
     await import('../../src/soil/sample-bundle.js')
+    await import('../../src/soil/soil-result-remap.js') // 결과 행 키 (SLS-1-314) — 런타임 entry와 같이 싣는다
     await import('../../src/soil/reception-group.js')
     await import('../../src/soil/reception-number.js')
     await import('../../src/shared/lot-address-parser.js')

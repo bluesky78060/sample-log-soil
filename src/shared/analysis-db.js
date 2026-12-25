@@ -19,6 +19,7 @@
  *   - getMap(type, year): Promise<Object>            — { [sampleKey]: {fields...} } 맵 반환
  *   - saveMap(type, year, map): Promise<void>        — 맵 전체 저장(연도 단위 upsert)
  *   - saveOne(type, year, sampleKey, fields): Promise<void> — 단일 시료 부분 upsert
+ *   - applyPatch(type, year, expected, patch)        — 비교 후 쓰기(다른 창 변경이면 ResultConflict)
  *   - deleteYear(type, year): Promise<void>          — 해당 연도 데이터 제거
  *   - isReady(): boolean                             — init 완료 여부
  *   - migrateFromLocalStorage(): Promise<{migrated:number}> — 수동 트리거(테스트용)
@@ -105,6 +106,44 @@ async function saveOne(type, year, sampleKey, fields) {
     });
 }
 
+/** 행 필드만 (type/year/sampleKey 제외), 키 순서와 무관하게 비교 */
+function sameFields(row, fields) {
+    const norm = (v) => {
+        if (v === undefined || v === null || typeof v !== 'object') return JSON.stringify(v ?? null);
+        if (Array.isArray(v)) return `[${v.map(norm).join(',')}]`;
+        return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${norm(v[k])}`).join(',')}}`;
+    };
+    let cur;
+    if (row) { const { type: _t, year: _y, sampleKey: _k, ...rest } = row; cur = rest; }
+    return norm(cur) === norm(fields);
+}
+
+/**
+ * 비교 후 쓰기 — expected의 키가 지금도 그 값일 때만 patch를 적용한다(한 트랜잭션).
+ * 다른 창이 그사이 고쳤으면 name='ResultConflict' 오류로 아무것도 쓰지 않는다 (SLS-1-314).
+ * @param {Object} expected { [sampleKey]: fields|undefined } — undefined는 「행 없음」
+ * @param {{deletes:string[], puts:Object}} patch
+ */
+async function applyPatch(type, year, expected, patch) {
+    if (!_ready) throw new Error('AnalysisDB not ready');
+    const t = String(type), y = String(year);
+    const table = db.table(TABLE);
+    const keys = Object.keys(expected || {});
+    await db.transaction('rw', table, async () => {
+        const rows = await table.bulkGet(keys.map(k => [t, y, k]));
+        const changed = keys.find((k, i) => !sameFields(rows[i], expected[k]));
+        if (changed !== undefined) {
+            const err = new Error(`결과가 다른 곳에서 바뀌었다: ${changed}`);
+            err.name = 'ResultConflict';
+            throw err;
+        }
+        const dels = (patch?.deletes || []).map(k => [t, y, String(k)]);
+        if (dels.length > 0) await table.bulkDelete(dels);
+        const puts = Object.entries(patch?.puts || {}).map(([k, fields]) => ({ ...fields, type: t, year: y, sampleKey: String(k) }));
+        if (puts.length > 0) await table.bulkPut(puts);
+    });
+}
+
 async function deleteYear(type, year) {
     if (!_ready) return;
     await db.table(TABLE).where('[type+year]').equals([String(type), String(year)]).delete();
@@ -157,4 +196,4 @@ async function migrateFromLocalStorage() {
 }
 
 // 전역 노출 (heuktoram-script.js 등 비-모듈 스크립트가 사용)
-window.AnalysisDB = { init, isReady, getMap, saveMap, saveOne, deleteYear, migrateFromLocalStorage };
+window.AnalysisDB = { init, isReady, getMap, saveMap, saveOne, applyPatch, deleteYear, migrateFromLocalStorage };

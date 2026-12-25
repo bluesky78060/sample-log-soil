@@ -319,6 +319,7 @@ class HeuktoramManager {
             getSiblingRows: (row) => this.siblingRowsOf(row),
             bundleOf: (row) => window.SampleBundle.bundleIdOf(row?.log),
             saveTestResults: () => this.saveTestResults(),
+            getGeneration: () => this._generation,
             rerender: () => {
                 this.render();
                 this.validateAllRanges();
@@ -408,6 +409,7 @@ class HeuktoramManager {
         this.yearSelect?.addEventListener('change', async () => {
             this.selectedYear = this.yearSelect.value;
             this.preSelectedLogIds = null;  // 연도 변경 시 필터 초기화 (전체 표시)
+            this._shownFilter = null;
             await this.loadData();
             this.render();
         });
@@ -481,6 +483,22 @@ class HeuktoramManager {
 
         // 키보드 네비게이션
         document.addEventListener('keydown', (e) => this.handleKeydown(e));
+
+        // 셀을 떠나면(blur 저장 뒤) 미뤄 둔 다시 열기를 한다 — 다음 셀로 옮겼으면 계속 미룬다
+        this.tableBody?.addEventListener('focusout', () => setTimeout(() => {
+            if (this._reloadAfterEdit && !document.activeElement?.isContentEditable) {
+                this._reloadAfterEdit = false;
+                this.reloadFromStorage();
+            }
+        }, 0));
+
+        // 토양 접수 창에서 수정하면 행 구성과 결과 키가 바뀐다 — 옛 행에 입력하지 않게 다시 연다 (SLS-1-314)
+        window.addEventListener('storage', (e) => {
+            const y = this.selectedYear;
+            if (e.key === `soilSampleLogs_${y}` || e.key === `soilTestResults_${y}` || e.key === window.SoilResultRemap.moveKey(y)) {
+                this.reloadFromStorage();
+            }
+        });
     }
 
     // ========================================
@@ -488,17 +506,46 @@ class HeuktoramManager {
     // ========================================
 
     async loadData() {
-        // 토양 접수 데이터 로드
-        this.sampleLogs = this.loadSampleLogs();
+        this._install(await this._readSnapshot());
+    }
 
-        // 검정 결과 로드 (IDB 우선, 실패 시 localStorage 폴백)
-        this.testResults = await this.loadTestResults();
+    /**
+     * 접수와 결과(행 배치 표지 포함)를 같은 때의 것으로 읽는다 (SLS-1-314).
+     * 토양 창은 결과를 먼저 옮기고 접수를 나중에 쓴다 — 그 사이에 읽으면 옛 접수에 새 표지가 붙어
+     * 옛 행 키로 쓴 입력이 비교 후 쓰기를 통과한다. 옮기는 중이거나 읽는 동안 접수가 바뀌었으면 다시 읽는다.
+     */
+    async _readSnapshot() {
+        const R = window.SoilResultRemap;
+        const year = this.selectedYear;
+        const key = `soilSampleLogs_${year}`;
+        for (let tries = 0; ; tries++) {
+            const raw = localStorage.getItem(key);
+            const results = await this.loadTestResults();
+            const settled = !R.moveInProgress(year) && localStorage.getItem(key) === raw;
+            // 끝내 안 가라앉으면 보여 주되 저장은 막는다 — 옛 접수에 새 표지가 붙었을 수 있다
+            if (settled || tries >= 100) return { raw, logs: this.loadSampleLogs(raw), ...results, unsettled: !settled };
+            await new Promise(r => setTimeout(r, 100));
+        }
+    }
+
+    /** 읽은 것을 화면 상태로 들인다. 행을 다시 짰으니 세대를 올린다 — 옛 세대의 미리보기는 저장하지 않는다. */
+    _install(snap) {
+        this.sampleLogs = snap.logs;
+        this._logsRaw = snap.raw;
+        this._layout = snap.layout;
+        // 저장소에 있다고 알고 있는 값 — 저장은 이것과 달라진 행만, 저장소가 아직 이 값일 때만 쓴다
+        this._synced = JSON.parse(JSON.stringify(snap.rows));
+        this.testResults = snap.rows;
+        this._generation = (this._generation || 0) + 1;
+        this._unsettled = !!snap.unsettled;
 
         // flat rows 생성
         this.buildFlatRows();
 
         // 묶음에 나중에 넣은 지번의 빈 칸을 채우고, 값이 갈린 칸은 알린다 (SLS-1-312)
-        const rec = this.reconcileBundleResults();
+        // IDB 를 못 읽고 LS 사본으로 연 화면은 기준값이 IDB 와 다를 수 있다 — 채우지 않는다.
+        // 채운 값은 저장을 건너뛰어도 다음 사용자 저장의 차이에 섞여 들어간다.
+        const rec = snap.fallback || snap.unsettled ? { filled: 0, conflicts: [] } : this.reconcileBundleResults();
         if (rec.filled > 0) this.saveTestResults();
         if (rec.conflicts.length > 0) {
             const head = rec.conflicts.slice(0, 3)
@@ -508,10 +555,8 @@ class HeuktoramManager {
         }
     }
 
-    loadSampleLogs() {
-        const key = `soilSampleLogs_${this.selectedYear}`;
+    loadSampleLogs(data = localStorage.getItem(`soilSampleLogs_${this.selectedYear}`)) {
         try {
-            const data = localStorage.getItem(key);
             if (!data) return [];
             const parsed = JSON.parse(data);
             if (!Array.isArray(parsed)) return [];
@@ -533,51 +578,223 @@ class HeuktoramManager {
         }
     }
 
+    /** 결과와 행 배치 표지를 읽는다 — 상태는 바꾸지 않는다(_install 이 들인다). */
     async loadTestResults() {
         // IDB 우선 (init에서 마이그레이션 완료 보장)
         const lsKey = `soilTestResults_${this.selectedYear}`;
-        if (window.AnalysisDB?.isReady?.()) {
+        // 진행 중 저장이 끝난 뒤 읽는다 — 끝나기 전 값을 기준으로 삼으면 다음 저장이 충돌로 오판한다
+        if (this._saveChain) { await this._saveChain.catch(() => {}); }
+        let map = null;
+        const idb = window.AnalysisDB?.isReady?.();
+        if (idb) {
             try {
-                // fire-and-forget IDB write의 갭 차단: 진행 중 저장 완료까지 대기
-                if (this._pendingIdbSave) { await this._pendingIdbSave.catch(() => {}); }
-                const map = await window.AnalysisDB.getMap('soil', this.selectedYear);
-                return map || {};
+                map = (await window.AnalysisDB.getMap('soil', this.selectedYear)) || {};
             } catch (e) {
                 (window.logger?.warn || console.warn)('IDB 검정 결과 로드 실패, LS 폴백:', e);
             }
         }
-        // 폴백: localStorage (IDB 미초기화 또는 오류 시)
-        try {
-            const data = localStorage.getItem(lsKey);
-            if (!data) return {};
-            return JSON.parse(data) || {};
-        } catch (e) {
-            (window.logger?.error || console.error)('검정 결과 로드 실패:', e);
-            return {};
+        const fallback = idb && !map;
+        if (!map) {
+            try { map = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; }
+            catch (e) {
+                (window.logger?.error || console.error)('검정 결과 로드 실패:', e);
+                map = {};
+            }
         }
+        // 행 구성 표지는 결과 행이 아니다 — 떼어 두고 저장할 때 그대로인지 본다 (soil-result-remap.js)
+        return { ...window.SoilResultRemap.splitLayout(map), fallback };
     }
 
     /**
-     * 검정 결과 저장: 동기 호출 호환을 위해 inner는 fire-and-forget.
-     * 1) IDB(영속 주 저장소)에 비동기 저장
-     * 2) localStorage(LS)에 백업 미러(rollback 안전 + 동기 폴백 지원)
+     * 검정 결과 저장: 바뀐 행만 비교 후 쓰기로 저장한다 (SLS-1-314).
+     * 통째로 덮어쓰면 다른 창(토양 접수 수정)이 옮겨 둔 결과를 이 창의 옛 값이 되돌린다.
+     * 다른 창이 그사이 바꿨으면 다시 불러온 뒤 입력을 새 자리에 다시 얹는다(_reapplyAfterConflict).
+     * 동기 호출 호환을 위해 inner는 fire-and-forget, 저장끼리는 순서대로 잇는다.
      */
-    saveTestResults() {
-        const lsKey = `soilTestResults_${this.selectedYear}`;
-        // 진짜 스냅샷(깊은 복사): 이후 this.testResults 변경이 IDB 비동기 write에 영향 주지 않도록
-        let snapshot;
-        try { snapshot = JSON.parse(JSON.stringify(this.testResults || {})); }
-        catch { snapshot = { ...(this.testResults || {}) }; } // 순환참조 등 극단 케이스 폴백
-        // LS 백업(용량 초과 시 무시 — IDB가 진짜 저장소)
-        try { localStorage.setItem(lsKey, JSON.stringify(snapshot)); }
-        catch (e) { (window.logger?.warn || console.warn)('LS 백업 실패(IDB는 계속):', e); }
-        // IDB 영속 저장 — 진행 중 promise를 보관해 loadTestResults에서 await(fire-and-forget 갭 차단)
-        if (window.AnalysisDB?.isReady?.()) {
-            this._pendingIdbSave = window.AnalysisDB.saveMap('soil', this.selectedYear, snapshot)
-                .catch(e => {
-                    (window.logger?.error || console.error)('IDB 검정 결과 저장 실패:', e);
-                });
+    saveTestResults(attempt = 0) {
+        const R = window.SoilResultRemap;
+        let current;
+        try { current = JSON.parse(JSON.stringify(this.testResults || {})); }
+        catch { current = { ...(this.testResults || {}) }; }
+        const synced = this._synced || {};
+        const expected = {};
+        const patch = { deletes: [], puts: {} };
+        for (const k of new Set([...Object.keys(synced), ...Object.keys(current)])) {
+            if (R.stableJson(synced[k]) === R.stableJson(current[k])) continue;
+            expected[k] = synced[k];
+            if (current[k] === undefined) patch.deletes.push(k);
+            else patch.puts[k] = current[k];
         }
+        const copied = new Map([...(this._copiedFields || [])].filter(([k]) => k in expected));
+        this._copiedFields = new Map();
+        if (Object.keys(expected).length === 0) return;
+        const year = this.selectedYear;
+        const layout = this._layout;
+        // 다음 저장이 이 저장을 기준으로 삼도록 바로 갱신한다 — 실패하면 다시 불러와 되돌린다
+        this._synced = current;
+        if (this._unsettled) { // 접수와 표지가 어긋났을 수 있어 새 자리를 셈할 수 없다
+            this._afterRejectedSave(year, { expected, patch, layout, attempt, copied, rebase: false,
+                reason: '다른 창의 접수 저장이 끝나지 않아' });
+            return;
+        }
+        const logsRaw = this._logsRaw;
+        this._saveChain = (this._saveChain || Promise.resolve())
+            .then(async () => {
+                // 읽은 뒤 접수가 바뀌어 쓰려는 행 키가 다른 작물을 가리키면 쓰지 않는다.
+                // 표지가 그대로인데 대상이 바뀌었으면 읽은 화면이 옛 접수 + 새 표지였다 — 표지로 옮길 수 없다
+                const nowRaw = localStorage.getItem(`soilSampleLogs_${year}`);
+                const same = nowRaw === logsRaw ? 'same' : this._sameRowTargets(logsRaw, nowRaw, Object.keys(expected));
+                if (same === 'siblings') return { conflict: true }; // 묶음 등 형제 관계만 바뀜 — 복사본을 다시 셈한다
+                if (same !== 'same') {
+                    const { map } = await R.readResults(year);
+                    const moved = map && R.stableJson(map[R.LAYOUT_KEY]) !== R.stableJson(layout);
+                    return { conflict: true, rebase: !!moved };
+                }
+                // 읽을 때 IDB 가 잠깐 실패했어도 저장은 IDB 로 — LS 에만 쓰면 다음에 IDB 를 읽을 때 사라진다
+                // 표지도 비교한다 — 접수 수정으로 행 자리가 바뀌었으면 옛 배치의 키로 쓰지 않는다
+                return R.commit(year, window.AnalysisDB?.isReady?.() ? 'idb' : 'ls', { ...expected, [R.LAYOUT_KEY]: layout }, patch);
+            })
+            .then((res) => {
+                if (res.ok) return;
+                if (!res.conflict) {
+                    (window.logger?.error || console.error)('검정 결과 저장 실패:', res.error);
+                    window.showToast?.('검정 결과를 저장하지 못했습니다. 다시 불러옵니다.', 'error');
+                    if (year === this.selectedYear) this.reloadFromStorage();
+                    return;
+                }
+                // 체인 밖에서 — 다시 읽기는 이 체인이 끝나기를 기다린다
+                this._afterRejectedSave(year, { expected, patch, layout, attempt, copied, rebase: res.rebase !== false });
+            })
+            .catch((e) => (window.logger?.error || console.error)('검정 결과 저장 실패:', e));
+    }
+
+    /**
+     * 저장이 막힌 입력을 다시 불러온 화면에 얹는다. 옛 배치의 키는 표지의 moves 로 새 키가 되고,
+     * 그 자리가 입력 전 값 그대로일 때만 얹는다 — 지워진 작물이거나 다른 창이 같은 칸을 고쳤으면 버리고 알린다.
+     * 형제 복사본은 버리고 지금의 형제 관계로 다시 복사한다(묶음이 풀렸으면 복사하지 않는다).
+     * 다시 읽기는 셀을 떠난 뒤에 한다 — 다음 셀에 입력하던 값이 다시 그리기로 사라지지 않게.
+     */
+    async _afterRejectedSave(year, { expected, patch, layout, attempt, copied, rebase, reason = '다른 창에서 검정결과나 접수가 바뀌어' }) {
+        const R = window.SoilResultRemap;
+        if (!rebase) {
+            window.showToast?.(`⚠️ ${reason} 방금 입력은 저장하지 않았습니다. 다시 불러옵니다.`, 'warning');
+            this.reloadFromStorage();
+            return;
+        }
+        await this._reloadWhenIdle();
+        const moves = attempt < 3 && year === this.selectedYear && !this._unsettled
+            ? R.movesBetween(layout, this._layout) : null;
+        const rows = new Set((this.allRows || []).map(r => r.key));
+        // 직접 입력한 칸만 — 복사한 값 그대로인 칸은 버리고 아래에서 지금의 형제에게 다시 복사한다.
+        // 복사 값과 같은 값을 직접 넣었으면 구분할 수 없다 — 원본 작물이 지워지면 그 칸은 버려진다
+        const directFields = (k) => {
+            if (!(k in patch.puts)) return null; // 행 삭제
+            const before = expected[k] || {};
+            const marks = copied.get(k);
+            return Object.entries(patch.puts[k]).filter(([f, v]) =>
+                R.stableJson(before[f]) !== R.stableJson(v) && marks?.get(f) !== R.stableJson(v));
+        };
+        const direct = Object.keys(expected).filter(k => { const d = directFields(k); return d === null || d.length > 0; });
+        let applied = 0;
+        for (const k of direct) {
+            const nk = moves ? (k in moves ? moves[k] : k) : null;
+            if (!nk || !rows.has(nk) || R.stableJson(this._synced?.[nk]) !== R.stableJson(expected[k])) continue;
+            const fields = directFields(k);
+            if (fields === null) {
+                delete this.testResults[nk];
+            } else {
+                // 지금 값(= 입력 전 값 + 앞 행이 방금 복사한 칸) 위에 얹는다
+                this.testResults[nk] = { ...(this.testResults[nk] || {}), ...Object.fromEntries(fields) };
+                fields.forEach(([field, value]) => this.writeToSiblings(nk, field, value));
+            }
+            applied++;
+        }
+        if (applied > 0) {
+            this.render();
+            this.validateAllRanges?.();
+            this.saveTestResults(attempt + 1);
+        }
+        if (applied < direct.length) {
+            window.showToast?.(`⚠️ 다른 창에서 검정결과나 접수가 바뀌어 방금 입력 중 ${direct.length - applied}행(지워졌거나 다른 창이 고친 행)은 저장하지 않았습니다. 확인 후 다시 입력하세요.`, 'warning');
+        } else if (applied > 0) {
+            window.showToast?.('다른 창의 수정에 맞춰 방금 입력을 다시 저장했습니다.', 'info');
+        }
+    }
+
+    /** 셀에 입력 중이 아니게 된 뒤의 다시 읽기가 끝나면 풀린다 */
+    _reloadWhenIdle() {
+        return new Promise((resolve) => {
+            (this._afterReload ||= []).push(resolve);
+            this.reloadFromStorage()?.catch((e) => (window.logger?.error || console.error)('검정 결과 다시 읽기 실패:', e));
+        });
+    }
+
+    /**
+     * 두 접수본에서 행 키들이 같은 곳을 가리키는가.
+     * 'same' / 'siblings' = 필지·하위 지번·작물은 같고 결과를 함께 쓰는 관계(묶음·접수번호·경지구분)만 다름 / 'different'
+     */
+    _sameRowTargets(rawA, rawB, keys) {
+        const R = window.SoilResultRemap;
+        const SB = window.SampleBundle;
+        const targets = (raw) => {
+            const m = new Map();
+            let logs = [];
+            try { logs = JSON.parse(raw || '[]'); } catch { /* 깨진 접수본은 아무 행도 없는 것으로 본다 */ }
+            for (const log of Array.isArray(logs) ? logs : []) {
+                const kin = R.stableJson([SB.bundleIdOf(log), String(log.receptionNumber || '').replace(/-\d+$/, ''), SB.landClassOf(log)]);
+                for (const r of R.rowsOf(log)) {
+                    m.set(r.key, { at: R.stableJson([r.parcel?.lotAddress ?? null, r.subLot?.lotAddress ?? null, r.crop]), kin });
+                }
+            }
+            return m;
+        };
+        const a = targets(rawA), b = targets(rawB);
+        let result = 'same';
+        for (const k of keys) {
+            if (k === R.LAYOUT_KEY) continue;
+            const x = a.get(k), y = b.get(k);
+            if (x?.at !== y?.at) return 'different';
+            if (x?.kin !== y?.kin) result = 'siblings';
+        }
+        return result;
+    }
+
+    /**
+     * 다른 창이 접수나 결과를 바꿨을 때 — 화면에 보이던 레코드(와 같은 접수의 새 레코드)를 그대로 다시 연다.
+     * 셀에 입력하는 중이면 그 셀을 떠난 뒤에 한다 — 다시 그리면 입력 중인 값이 저장되지 않고 사라진다.
+     * force = 저장이 막혀 이미 알린 경우.
+     */
+    reloadFromStorage({ force = false } = {}) {
+        const typing = () => document.activeElement?.isContentEditable && this.tableBody?.contains(document.activeElement);
+        if (typing() && !force) { this._reloadAfterEdit = true; return null; }
+        if (this._reloading) { this._reloadAgain = true; return this._reloading; }
+        this._reloading = (async () => {
+            do {
+                this._reloadAgain = false;
+                const snap = await this._readSnapshot();
+                // 읽는 사이 셀에 들어갔으면 들이지 않는다 — 화면은 옛 행인데 상태만 바뀌면 입력이 엉뚱한 행에 간다
+                if (typing() && !force) { this._reloadAfterEdit = true; return; }
+                const f = this._shownFilter;
+                if (f) {
+                    this.preSelectedLogIds = new Set(snap.logs
+                        .filter(l => f.ids.has(l.id) || (l.groupId && f.groups.has(l.groupId)))
+                        .map(l => l.id));
+                }
+                this._install(snap);
+                this._reloadAfterEdit = false;
+                this.render();
+                this.validateAllRanges?.();
+            } while (this._reloadAgain);
+        })().finally(() => {
+            this._reloading = null;
+            // 읽기가 실패해도 기다리는 쪽을 푼다 — 다시 얹기는 옛 표지로 다시 시도하다 한도에서 알리고 멈춘다
+            if (!this._reloadAfterEdit) {
+                const waiting = this._afterReload || [];
+                this._afterReload = [];
+                waiting.forEach(resolve => resolve());
+            }
+        });
+        return this._reloading;
     }
 
     /**
@@ -593,6 +810,12 @@ class HeuktoramManager {
         this._bundleIndex = window.SampleBundle.indexBundles(this.sampleLogs);
         // 토양 접수 대장에서 선택된 ID가 있으면 해당 로그만 표시
         this.flatRows = preselected ? this.allRows.filter(r => preselected.has(r.log.id)) : [...this.allRows];
+        if (preselected) {
+            this._shownFilter = {
+                ids: new Set(preselected),
+                groups: new Set(this.sampleLogs.filter(l => preselected.has(l.id) && l.groupId).map(l => l.groupId))
+            };
+        }
         this.preSelectedLogIds = null;
     }
 
@@ -604,7 +827,7 @@ class HeuktoramManager {
             const rNum = String(log.receptionNumber || '');
             const subLotMatch = rNum.match(/^(.+)-(\d+)$/);
             rows.push({
-                key: `${log.id}_0_0`,
+                key: window.SoilResultRemap.bareKey(log.id),
                 displayNumber: log.receptionNumber,
                 baseReceptionNumber: subLotMatch ? subLotMatch[1] : rNum,
                 log: log,
@@ -627,7 +850,7 @@ class HeuktoramManager {
 
             for (let ci = 0; ci < crops.length; ci++) {
                 rows.push({
-                    key: `${log.id}_${pi}_c${ci}`,
+                    key: window.SoilResultRemap.mainKey(log.id, pi, ci),
                     displayNumber: (hasSubLotNumber || entryCounter === 0)
                         ? log.receptionNumber
                         : `${log.receptionNumber}-${entryCounter}`,
@@ -671,7 +894,7 @@ class HeuktoramManager {
 
                     for (let sci = 0; sci < subCrops.length; sci++) {
                         rows.push({
-                            key: `${log.id}_${pi}_s${si}_c${sci}`,
+                            key: window.SoilResultRemap.subKey(log.id, pi, si, sci),
                             displayNumber: `${log.receptionNumber}-${entryCounter}`,
                             log: log,
                             parcel: parcel,
@@ -1067,6 +1290,11 @@ class HeuktoramManager {
         const editedRow = (this.allRows || this.flatRows).find(r => r.key === key);
         if (!editedRow) return [];
         const siblingRows = this.siblingRowsOf(editedRow);
+        // 복사본(칸·값) — 저장이 막혀 다시 얹을 때는 버리고 그때의 형제 관계로 다시 복사한다 (SLS-1-314).
+        // 값을 적어 두는 것은 같은 칸을 나중에 직접 고쳤으면 직접 입력으로 보기 위해서다
+        const marks = (this._copiedFields ||= new Map());
+        const json = window.SoilResultRemap.stableJson(value);
+        siblingRows.forEach(r => { if (!marks.has(r.key)) marks.set(r.key, new Map()); marks.get(r.key).set(field, json); });
         for (const sibling of siblingRows) {
             if (!this.testResults[sibling.key]) {
                 this.testResults[sibling.key] = {};

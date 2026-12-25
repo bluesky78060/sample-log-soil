@@ -824,6 +824,85 @@
      * @param {Array<Object>} [o.logs] 기존 레코드. 주면 위 세 풀을 여기서 도출한다(권장).
      *   개별 풀 인자는 단위 테스트 주입용이다.
      */
+    /** 저장 전에 거르는 행 — 오류 항목, 아니면 null */
+    function rowError(row, rec) {
+        // 서식의 예시 행 → 오류로 뺀다 (지우는 걸 잊어도 저장되지 않게)
+        if (isSampleRow(row)) {
+            return { status: 'err', reason: '서식의 예시 행입니다. 지우고 다시 올리세요.', display: '(예시 행)', rec };
+        }
+        // 식별 정보 없는 빈 행
+        if (!rec.name && !rec.lotAddress) return { status: 'err', reason: '성명·주소 없음', display: '(빈 행)', rec };
+        // 알 수 없는 경지구분 1차 — 조용히 다른 값으로 바꾸지 않는다
+        if (rec._landClass1Error) return { status: 'err', reason: rec._landClass1Error, display: '(경지구분 오류)', rec };
+        // 알 수 없는 차수 (SLS-1-242) — 차수는 공익직불제 내보내기에서만 쓰이므로 공익직불제 행만 막는다
+        if (rec.landClass1 === '공익직불제' && rec._gongikOrderError) {
+            return { status: 'err', reason: rec._gongikOrderError, display: '(차수 오류)', rec };
+        }
+        return null;
+    }
+
+    /**
+     * 대장의 하위번호 행(`5`, `5-1`, `5-2`)을 한 접수로 묶는다 (SLS-1-317, 통합본 SAMPL-1-154 이식).
+     * 대장은 작물 분할 레코드를 같은 지번의 `5-1`로, 하위필지를 다른 지번의 `5-2`로 쓴다 — 작물이 먼저다
+     * (reception-number.md). 묶지 않으면 자동부여는 별개 접수로, 번호 그대로는 본번 중복으로 버렸다.
+     * 추측하지 않는다 — 본번 행이 하나 있고, 하위번호가 1부터 이어지고, 지번이 다 있을 때만 묶는다.
+     * 같은 지번 행이 다른 지번 행 뒤에 섞여 있으면 번호 계산(작물 수 + 순번)이 어긋나니 모두 하위필지로 접는다.
+     * @returns {Map<number, {role:'leader'|'crop'|'sublot', k:number, group:{id:string, cropSplitCount:number}}>}
+     */
+    function buildSubNumberGroups(rows, mapping, recs, rowErrs) {
+        const memberOf = new Map();
+        if (mapping.receptionNumber == null || mapping.lotAddress == null) return memberOf;
+        const byBase = new Map();
+        rows.forEach((row, i) => {
+            if (rowErrs[i]) return;
+            const m = /^(F?\d+)(?:-(\d+))?$/.exec(cellOf(row, mapping, 'receptionNumber'));
+            if (!m) return;
+            // 접수번호는 경지구분마다 따로 매긴다 — 다른 1차의 같은 번호는 남이다
+            const key = `${recs[i].landClass1}\u0001${m[1]}`;
+            if (!byBase.has(key)) byBase.set(key, []);
+            byBase.get(key).push({ i, k: m[2] ? Number(m[2]) : 0, addr: recs[i].lotAddress || '' });
+        });
+        for (const members of byBase.values()) {
+            const leaders = members.filter(m => m.k === 0);
+            const followers = members.filter(m => m.k > 0).sort((a, b) => a.k - b.k);
+            if (leaders.length !== 1 || followers.length === 0) continue;
+            if (followers.some((m, j) => m.k !== j + 1)) continue;
+            const lead = leaders[0];
+            if (!lead.addr || followers.some(m => !m.addr)) continue;
+            const run = followers.findIndex(m => m.addr !== lead.addr);
+            const cropRun = run < 0 ? followers.length : run;
+            const cropCount = followers.slice(cropRun).some(m => m.addr === lead.addr) ? 0 : cropRun;
+            const group = { id: `sub-${lead.i}`, cropSplitCount: cropCount + 1 };
+            memberOf.set(lead.i, { role: 'leader', k: 0, group });
+            followers.forEach((m, j) => memberOf.set(m.i, { role: j < cropCount ? 'crop' : 'sublot', k: m.k, group }));
+        }
+        return memberOf;
+    }
+
+    /** 하위번호 행을 대표 행의 결과에 맞춘다 — 대표가 저장되지 않으면 함께 뺀다 */
+    function resolveSubNumberItems(items, stats) {
+        const leadOf = new Map();
+        items.forEach(it => { if (it.member?.role === 'leader') leadOf.set(it.member.group, it); });
+        for (const it of items) {
+            if (it.status !== 'pending') continue;
+            const lead = leadOf.get(it.member.group);
+            const display = `${lead.display}-${it.member.k}`;
+            if (lead.status === 'err') {
+                stats.err++;
+                Object.assign(it, { status: 'err', display, reason: '본번 행이 오류라 함께 뺍니다.' });
+            } else if (lead.status === 'dup' && lead.skip) {
+                stats.dup++;
+                Object.assign(it, { status: 'dup', display, skip: true });
+            } else if (it.member.role === 'crop') {
+                stats.new++;
+                Object.assign(it, { status: 'new', display, auto: !!lead.auto, rec: { ...it.rec, receptionNumber: display } });
+            } else {
+                stats.sub++;
+                Object.assign(it, { status: 'sub', display });
+            }
+        }
+    }
+
     function computePreview(o) {
         const rows = o.rows || [];
         const mapping = o.mapping || {};
@@ -889,47 +968,24 @@
         const autoAll = !!o.autoNumber || mapping.receptionNumber == null;
 
         const items = [];
-        const stats = { total: rows.length, new: 0, dup: 0, err: 0 };
+        const stats = { total: rows.length, new: 0, dup: 0, err: 0, sub: 0 };
 
-        rows.forEach((row) => {
+        const recs = rows.map(row => buildRecord(row, mapping, landClass1, addrLookup));
+        const rowErrs = rows.map((row, i) => rowError(row, recs[i]));
+        const memberOf = buildSubNumberGroups(rows, mapping, recs, rowErrs);
+
+        rows.forEach((row, rowIndex) => {
             const get = (key) => cellOf(row, mapping, key);
-            const rec = buildRecord(row, mapping, landClass1, addrLookup);
-
-            // 서식의 예시 행 → 오류로 뺀다 (지우는 걸 잊어도 저장되지 않게)
-            if (isSampleRow(row)) {
+            const rec = recs[rowIndex];
+            if (rowErrs[rowIndex]) {
                 stats.err++;
-                items.push({
-                    status: 'err',
-                    reason: '서식의 예시 행입니다. 지우고 다시 올리세요.',
-                    display: '(예시 행)', rec,
-                });
+                items.push(rowErrs[rowIndex]);
                 return;
             }
-
-            // 식별 정보 없는 빈 행 → 오류
-            if (!rec.name && !rec.lotAddress) {
-                stats.err++;
-                items.push({ status: 'err', reason: '성명·주소 없음', display: '(빈 행)', rec });
-                return;
-            }
-
-            // 알 수 없는 경지구분 1차 → 오류. 조용히 다른 값으로 바꾸지 않는다.
-            if (rec._landClass1Error) {
-                stats.err++;
-                items.push({ status: 'err', reason: rec._landClass1Error, display: '(경지구분 오류)', rec });
-                return;
-            }
-
-            // 알 수 없는 차수 → 오류 (SLS-1-242). 같은 이유다 —
-            // 조용히 1차로 바꾸면 공익직불제 제출 서류의 차수가 틀린 채 나간다.
-            //
-            // 🚨 단, **공익직불제 행일 때만** 막는다. 차수는 공익직불제 내보내기에서만
-            //    쓰이므로(heuktoram-script.js dataRow[C+0]), 일반 시료 파일에 우연히
-            //    '차수' 열이 있다고 해서 무관한 행의 가져오기를 막으면 안 된다.
-            //    1차는 행마다 다를 수 있으므로 배치 전체가 아니라 **이 행**을 본다.
-            if (rec.landClass1 === '공익직불제' && rec._gongikOrderError) {
-                stats.err++;
-                items.push({ status: 'err', reason: rec._gongikOrderError, display: '(차수 오류)', rec });
+            // 하위번호 행은 대표 행이 정해진 뒤 따라간다 — 번호를 따로 받거나 중복으로 버려지지 않게
+            const member = memberOf.get(rowIndex);
+            if (member && member.role !== 'leader') {
+                items.push({ status: 'pending', display: '', rec, member });
                 return;
             }
 
@@ -962,7 +1018,7 @@
                 if (isFill) st.nextFill = candidate + 1;
                 else st.nextNum = candidate + 1;
                 stats.new++;
-                items.push({ status: 'new', display: recNo, rec: { ...rec, receptionNumber: undefined }, auto: true });
+                items.push({ status: 'new', display: recNo, rec: { ...rec, receptionNumber: undefined }, auto: true, member });
             } else {
                 const base = String(recNo).split('-')[0].trim();
 
@@ -970,7 +1026,7 @@
                 const violation = namespaceViolation(base, isFill);
                 if (violation) {
                     stats.err++;
-                    items.push({ status: 'err', reason: violation, display: recNo, rec });
+                    items.push({ status: 'err', reason: violation, display: recNo, rec, member });
                     return;
                 }
 
@@ -1005,14 +1061,16 @@
                     stats.dup++;
                     items.push({
                         status: 'dup', display: recNo, skip: dupPolicy === 'skip',
-                        rec: { ...rec, receptionNumber: recNo },
+                        rec: { ...rec, receptionNumber: recNo }, member,
                     });
                 } else {
                     stats.new++;
-                    items.push({ status: 'new', display: recNo, rec: { ...rec, receptionNumber: recNo } });
+                    items.push({ status: 'new', display: recNo, rec: { ...rec, receptionNumber: recNo }, member });
                 }
             }
         });
+
+        resolveSubNumberItems(items, stats);
 
         const { bundles, dropped } = resolveImportBundles(items);
         if (bundles > 0) stats.bundles = bundles;
@@ -1224,6 +1282,7 @@
 .sri-status.new{background:#dcfce7;color:#166534}
 .sri-status.dup{background:#fef3c7;color:#92400e}
 .sri-status.err{background:#fee2e2;color:#991b1b}
+.sri-status.sub{background:#e0e7ff;color:#3730a3}
 .sri-pv-overflow{padding:8px 10px;font-size:.78rem;color:#94a3b8;text-align:center}
 /* footer */
 .sri-footer{display:flex;align-items:center;gap:12px;padding:16px 24px;border-top:1px solid #e2e8f0;
@@ -2093,11 +2152,12 @@
             summary.innerHTML =
                 `<span class="sri-pill new">✅ 신규 ${p.stats.new}</span>` +
                 (p.stats.bundles > 0 ? `<span class="sri-pill new">🧺 묶음 ${p.stats.bundles}</span>` : '') +
+                (p.stats.sub > 0 ? `<span class="sri-pill new">🔗 하위필지 ${p.stats.sub}</span>` : '') +
                 `<span class="sri-pill dup">⚠️ 중복 ${p.stats.dup}</span>` +
                 `<span class="sri-pill err">⛔ 오류 ${p.stats.err}</span>`;
 
             const shown = p.items.slice(0, PREVIEW_ROW_LIMIT);
-            const labels = { new: '신규', dup: '중복', err: '오류' };
+            const labels = { new: '신규', dup: '중복', err: '오류', sub: '하위필지' };
             const L = window.SoilAddressLookup;
             const lookupOf = (road) =>
                 (p.addrLookup && L && road) ? p.addrLookup.get(L.normalizeRoad(road)) : null;
@@ -2173,7 +2233,8 @@
                 const bundleNote = dropped.length > 0
                     ? ` · 번호가 하나뿐이라 묶지 않는 묶음: ${dropped.map(d => `「${d}」`).join(', ')}`
                     : '';
-                note.textContent = `총 ${p.stats.total}건 중 ${p.willImport}건이 [${clsText}]으로 등록됩니다${addrNote}${bundleNote}`;
+                const subNote = p.stats.sub > 0 ? ` · 하위필지 ${p.stats.sub}건은 대표 번호 접수에 함께 들어갑니다` : '';
+                note.textContent = `총 ${p.stats.total}건 중 ${p.willImport}건이 [${clsText}]으로 등록됩니다${subNote}${addrNote}${bundleNote}`;
             }
         }
 
@@ -2198,10 +2259,24 @@
                 return idsByKey.get(k);
             };
 
+            // 하위번호 행은 대표 행과 함께 저장한다 — 하위필지는 대표 레코드 안에, 작물 분할은 대표 번호를 이은 형제로
+            const subLotsOf = new Map(), cropsOf = new Map();
+            for (const it of p.items) {
+                const g = it.member?.group;
+                if (it.status === 'sub') {
+                    if (!subLotsOf.has(g)) subLotsOf.set(g, []);
+                    subLotsOf.get(g).push({ k: it.member.k, lotAddress: it.rec.lotAddress || '', cropsDisplay: it.rec.cropsDisplay, area: it.rec.area });
+                } else if (it.member?.role === 'crop' && isSavedItem(it)) {
+                    if (!cropsOf.has(g)) cropsOf.set(g, []);
+                    cropsOf.get(g).push(it);
+                }
+            }
+
             let applied = 0, failed = 0;
             for (const it of p.items) {
-                if (it.status === 'err') continue;
+                if (it.status === 'err' || it.status === 'sub') continue;
                 if (it.status === 'dup' && it.skip) continue;
+                if (it.member?.role === 'crop') continue;
                 try {
                     const rec = { ...it.rec };
                     // 자동부여 행은 receptionNumber 생략 → 매니저가 부여
@@ -2215,8 +2290,24 @@
                         rec.parcelIndex = slot.parcelIndex;
                         rec.totalParcels = slot.totalParcels;
                     }
-                    mgr.addImportedRecord(rec);
+                    const g = it.member?.group;
+                    if (g) {
+                        if (!slot) rec.groupId = idFor('s', g.id);
+                        // 하위필지 번호는 자리 순서로 셈한다 — 파일의 행 순서가 아니라 하위번호 순서로 넣는다
+                        rec.subLots = (subLotsOf.get(g) || []).sort((a, b) => a.k - b.k).map(({ k: _k, ...lot }) => lot);
+                        if (g.cropSplitCount > 1) { rec.cropIndex = 1; rec.cropSplitCount = g.cropSplitCount; }
+                    }
+                    const saved = mgr.addImportedRecord(rec);
                     applied++;
+                    for (const c of (g && cropsOf.get(g)) || []) {
+                        const sib = { ...c.rec, receptionNumber: `${saved.receptionNumber}-${c.member.k}`,
+                            groupId: saved.groupId, sampleBundleId: saved.sampleBundleId,
+                            parcelIndex: saved.parcelIndex, totalParcels: saved.totalParcels,
+                            cropIndex: c.member.k + 1, cropSplitCount: g.cropSplitCount, subLots: [] };
+                        delete sib.sampleBundle;
+                        mgr.addImportedRecord(sib);
+                        applied++;
+                    }
                 } catch (err) {
                     failed++;
                     logErr('가져오기 레코드 저장 실패:', err, it.rec);

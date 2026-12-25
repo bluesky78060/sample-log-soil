@@ -20,6 +20,8 @@ beforeAll(async () => {
     await import('../../src/soil/soil-log-record.js')
     // cancelEditMode()가 generateNextReceptionNumber() → window.ReceptionNumber.computeNextNumber를 호출
     await import('../../src/soil/reception-number.js')
+    await import('../../src/soil/sublot-identity.js') // 하위필지 배정 (SLS-1-315) — 런타임 entry와 같이 싣는다
+    await import('../../src/soil/sublot-setting.js')
     await import('../../src/soil/soil-script.js')
 })
 

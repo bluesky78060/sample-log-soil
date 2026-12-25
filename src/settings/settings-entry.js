@@ -26,4 +26,7 @@ import '../shared/crop-data-loader.js';
 // 접수번호 정합성 점검이 window.ReceptionNumber를 쓴다 (SLS-1-223)
 import '../soil/reception-number.js';
 
+// 설정 「하위필지 접수」 키 — 토양 화면과 같은 모듈 (SLS-1-315)
+import '../soil/sublot-setting.js';
+
 import './settings-script.js';

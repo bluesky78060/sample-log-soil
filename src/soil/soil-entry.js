@@ -46,6 +46,9 @@ import './reception-group.js';
 import './sheet-name.js';
 // 한 시료 묶음 순수 로직 (soil-script.js 전 — window.SampleBundle 준비, SLS-1-312)
 import './sample-bundle.js';
+// 하위필지 식별·작물 배정, 설정 「하위필지 접수」 (SLS-1-315)
+import './sublot-identity.js';
+import './sublot-setting.js';
 // 수정 저장 때 검정결과를 새 행 키로 옮긴다 — 흙토람 화면과 같은 저장소·같은 키 (SLS-1-314)
 import '../shared/analysis-db.js';
 import './soil-result-remap.js';

@@ -542,6 +542,12 @@ class HeuktoramManager {
         // flat rows 생성
         this.buildFlatRows();
 
+        // 옛 하위필지 배정은 토양 접수 화면이 결과와 함께 옮긴다 — 여기서는 옮기지 않는다(접수를 클라우드에 쓰지 못한다)
+        const legacy = (this.sampleLogs || []).filter(l => window.SubLotIdentity?.needsMigration?.(l?.parcels));
+        if (legacy.length > 0) {
+            window.showToast?.(`하위필지 배정이 아직 옮겨지지 않은 접수 ${legacy.length}건(${legacy.slice(0, 3).map(l => l.receptionNumber).join(', ')}${legacy.length > 3 ? ' 등' : ''})은 상위 지번 행에 나옵니다. 토양 접수 화면을 한 번 열면 하위필지로 옮겨집니다.`, 'warning');
+        }
+
         // 묶음에 나중에 넣은 지번의 빈 칸을 채우고, 값이 갈린 칸은 알린다 (SLS-1-312)
         // IDB 를 못 읽고 LS 사본으로 연 화면은 기준값이 IDB 와 다를 수 있다 — 채우지 않는다.
         // 채운 값은 저장을 건너뛰어도 다음 사용자 저장의 차이에 섞여 들어간다.
@@ -589,11 +595,17 @@ class HeuktoramManager {
         if (idb) {
             try {
                 map = (await window.AnalysisDB.getMap('soil', this.selectedYear)) || {};
+                window.SoilResultRemap.healMirror(this.selectedYear, map);
             } catch (e) {
                 (window.logger?.warn || console.warn)('IDB 검정 결과 로드 실패, LS 폴백:', e);
             }
         }
         const fallback = idb && !map;
+        if (!map && window.SoilResultRemap.mirrorStale(this.selectedYear)) {
+            // 사본이 결과 이동 전 배치일 수 있다 — 보여 주면 다른 작물의 결과가 붙는다
+            window.showToast?.('검정결과 기본 저장소를 읽지 못했고 백업 사본은 최신이 아니라 결과를 표시하지 않습니다. 화면을 다시 열어 주세요.', 'error');
+            map = {};
+        }
         if (!map) {
             try { map = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; }
             catch (e) {
@@ -849,18 +861,20 @@ class HeuktoramManager {
 
         // 첫 번째 필지 첫 작물이 '필지', 이후 모든 항목(다른 필지 포함)은 '하위필지'
         // 접수번호에 '-숫자' 패턴이 있으면 (예: 468-1) 전체가 하위필지
+        // 화면 번호는 목록·대장과 같은 `SoilLogRecord.subLotNumberAt`이다 (SLS-1-315) — 상위 작물은 접수번호,
+        // 하위 지번 작물은 그 지번의 번호. 전에는 작물마다 +1이라 목록 `5-1`이 여기서는 `5-2`·`5-3`이 됐다.
+        // ⚠️ `key`(결과 저장 키)·`isSubLot`(필지구분)은 종전 그대로다 — 번호만 바꾼다.
         const hasSubLotNumber = /^.+-\d+$/.test(String(log.receptionNumber || ''));
-        let entryCounter = 0; // 접수 건 전체 카운터 (0=필지, 1+=하위필지)
+        let entryCounter = 0; // isSubLot 판정용 (0 = 첫 필지 첫 작물)
         for (let pi = 0; pi < log.parcels.length; pi++) {
             const parcel = log.parcels[pi];
-            const crops = parcel.crops || [{ name: '', area: '', code: '' }];
+            // 상위 작물을 모두 하위필지로 보내도 대표 지번 행은 남긴다 — `[] || …`는 []라 폴백이 안 걸린다 (SLS-1-315)
+            const crops = (parcel.crops && parcel.crops.length > 0) ? parcel.crops : [{ name: '', area: '', code: '' }];
 
             for (let ci = 0; ci < crops.length; ci++) {
                 rows.push({
                     key: window.SoilResultRemap.mainKey(log.id, pi, ci),
-                    displayNumber: (hasSubLotNumber || entryCounter === 0)
-                        ? log.receptionNumber
-                        : `${log.receptionNumber}-${entryCounter}`,
+                    displayNumber: log.receptionNumber,
                     log: log,
                     parcel: parcel,
                     parcelIdx: pi,
@@ -873,22 +887,6 @@ class HeuktoramManager {
                 entryCounter++;
             }
 
-            // SLS-1-265: 이 필지가 작물 여러 개로 나뉘었다면 형제 레코드(503-1…)가
-            // 이미 그만큼의 번호를 쓰고 있다. 하위 지번은 그 뒤부터여야 겹치지 않는다.
-            // 이 레코드에는 자기 작물 1개만 담겨 있어 카운터만으로는 알 수 없다.
-            // ⚠️ **레코드당 한 번만 더한다** (`pi === 0`). 처음엔 필지 루프 안에서
-            //    조건 없이 더했는데, 레코드에 필지가 여럿이면 **필지마다 반복 적용**되어
-            //    번호가 계속 밀린다(codex 코드 리뷰가 CRITICAL로 지적).
-            //    cropSplitCount는 "그 레코드가 작물 몇 개로 나뉘었나"라 레코드 단위 값이다.
-            //
-            // ⚠️ 폴백을 두지 않는다. 처음엔 `window.SoilLogRecord ? … : 1`로 썼는데,
-            //    흙토람 entry가 그 모듈을 안 싣고 있어서 **조용히 옛 계산식으로
-            //    떨어져 503-1이 두 번 나왔다.** 폴백이 배선 누락을 감췄다.
-            //    지금은 entry에서 반드시 싣는다(heuktoram-entry.js).
-            if (pi === 0) {
-                entryCounter += window.SoilLogRecord.cropSplitCountOf(log) - 1;
-            }
-
             // 하위필지 (실제 하위 지번)
             if (parcel.subLots) {
                 for (let si = 0; si < parcel.subLots.length; si++) {
@@ -898,11 +896,12 @@ class HeuktoramManager {
                         ? { lotAddress: rawSub, crops: [] }
                         : rawSub;
                     const subCrops = (sub.crops && sub.crops.length > 0) ? sub.crops : [{ name: '', area: '', code: '' }];
+                    const displayNumber = window.SoilLogRecord.subLotNumberAt(log, pi, si);
 
                     for (let sci = 0; sci < subCrops.length; sci++) {
                         rows.push({
                             key: window.SoilResultRemap.subKey(log.id, pi, si, sci),
-                            displayNumber: `${log.receptionNumber}-${entryCounter}`,
+                            displayNumber,
                             log: log,
                             parcel: parcel,
                             parcelIdx: pi,

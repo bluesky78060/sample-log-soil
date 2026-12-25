@@ -43,6 +43,12 @@
         return rest;
     }
 
+    /** 작물 배정으로 하위 지번에 옮겨 간 작물도 화면 상태를 뺀다 (SLS-1-315). 문자열(옛 자료)은 그대로 */
+    function plainSubLot(lot) {
+        if (!lot || typeof lot !== 'object' || !Array.isArray(lot.crops)) return lot;
+        return { ...lot, crops: lot.crops.map(plainCrop) };
+    }
+
     function buildSoilLogRecord(parcel, opts) {
         const o = opts || {};
         const common = o.commonData || {};
@@ -75,16 +81,16 @@
                 //    하위 지번은 접수대장 내보내기와 흙토람 업로드에도 행으로 나가므로
                 //    흙토람에도 그 지번이 안 올라갔다.
                 //    형제 레코드(503-1…)에는 붙이지 않는다 — 같은 지번이 두 번 나간다.
-                subLots: (isSplit && o.cropIndex !== 0) ? [] : [...parcel.subLots],
+                subLots: (isSplit && o.cropIndex !== 0) ? [] : parcel.subLots.map(plainSubLot),
                 crops: isSplit ? [plainCrop(crop)] : parcel.crops.map(plainCrop),
                 category: parcel.category || '',
                 purpose: parcel.purpose || '',
-                note: parcel.note || ''
+                note: parcel.note || '',
+                // 작물 없는 대표 지번 행의 원래 결과 키 — 결과 이동 계산용, 저장 전에 stripTags가 뺀다
+                ...(!isSplit && parcel._vacantResultKey && parcel.crops.length === 0 ? { _vacantResultKey: parcel._vacantResultKey } : {})
             }],
             lotAddress: parcel.lotAddress,
-            area: isSplit
-                ? (parseFloat(crop.area) || 0).toString()
-                : parcel.crops.reduce((sum, c) => sum + (parseFloat(c.area) || 0), 0).toString(),
+            area: (isSplit ? cropAreaM2(crop) : totalAreaM2(parcel.crops)).toString(),
             cropsDisplay: isSplit
                 ? (crop.name || '-')
                 : (parcel.crops.map(c => c.name).join(', ') || '-')
@@ -146,6 +152,63 @@
     }
 
     /**
+     * 레코드의 pi번째 필지, si번째 하위 지번 번호 (SLS-1-315). 순번은 레코드 안의 모든 필지에 걸쳐 잇는다 —
+     * 필지마다 1부터 세면 옛 다필지 레코드에서 번호가 겹친다. 필지가 하나면 `subLotDisplayNumber`와 같다.
+     * 목록·대장 엑셀·등록결과·흙토람·삭제 확인창이 모두 이것을 쓴다.
+     */
+    function subLotNumberAt(log, parcelIdx, subLotIdx) {
+        const before = ((log && log.parcels) || []).slice(0, Math.max(0, parcelIdx))
+            .reduce((n, p) => n + ((p && Array.isArray(p.subLots)) ? p.subLots.length : 0), 0);
+        return subLotDisplayNumber(log, before + (Number(subLotIdx) || 0));
+    }
+
+    /** 흙토람과 같은 환산값 (heuktoram-script.js PYEONG_TO_SQM) */
+    const PYEONG_TO_SQM = 3.3058;
+
+    /** 작물 면적의 ㎡ 값 — 평은 흙토람처럼 작물마다 환산 후 반올림한다. 환산 없이 더하면 100㎡ + 50평이 150이 됐다 */
+    function cropAreaM2(crop) {
+        const a = parseFloat(crop && crop.area) || 0;
+        return (crop && crop.unit === 'pyeong') ? Math.round(a * PYEONG_TO_SQM) : a;
+    }
+
+    /** 작물 목록의 ㎡ 합 (레코드 `area`, 대장 엑셀 「면적(m²)」) */
+    function totalAreaM2(crops) {
+        return (Array.isArray(crops) ? crops : []).reduce((sum, c) => sum + cropAreaM2(c), 0);
+    }
+
+    const MOUNTAIN_SUFFIX = /\s*\(산\)\s*$/;
+
+    /** 대장 엑셀이 붙인 ` (산)`을 떼어 `isMountain`으로 되돌린다 */
+    function splitMountainSuffix(address) {
+        const s = String(address || '');
+        return MOUNTAIN_SUFFIX.test(s)
+            ? { lotAddress: s.replace(MOUNTAIN_SUFFIX, ''), isMountain: true }
+            : { lotAddress: s, isMountain: false };
+    }
+
+    /** 대장 작물 칸(`고추, 배추`) + 면적 칸 → crops. 대장은 ㎡ 합 하나만 내므로 작물별 면적은 되살릴 수 없다 — 합은 첫 작물에 둔다 */
+    function cropsFromImport(cropsDisplay, area) {
+        return cropsFromDisplay({ cropsDisplay, area: (parseFloat(area) || 0).toString() })
+            .map(c => ({ ...c, unit: 'm2' }));
+    }
+
+    /**
+     * 등록결과(모달·엑셀)에 실을 필지 내용 — 하위필지도 번호·지번·작물·면적을 싣는다(전에는 주소만 이어 붙였다).
+     * @param {Object} parcel
+     * @param {Object} log 이 필지의 레코드 (receptionNumber, cropSplitCount)
+     */
+    function registrationParcelView(parcel, log) {
+        const cropsOf = (list) => (Array.isArray(list) ? list : [])
+            .filter(c => c && String(c.name || '').trim())
+            .map(c => ({ name: c.name, area: c.area || '', unit: c.unit === 'pyeong' ? 'pyeong' : 'm2' }));
+        const subLots = (parcel && Array.isArray(parcel.subLots) ? parcel.subLots : []).map((lot, si) => {
+            const obj = (lot && typeof lot === 'object') ? lot : { lotAddress: lot, crops: [] };
+            return { number: subLotDisplayNumber(log || {}, si), lotAddress: obj.lotAddress || '', crops: cropsOf(obj.crops) };
+        });
+        return { crops: cropsOf(parcel && parcel.crops), subLots };
+    }
+
+    /**
      * 필지 구분(category) 폴백 해석. 필지별 값 우선, 없으면 최상위 권위필드(subCategory).
      * 빌더 비대칭(parcels[0].category는 폼레벨 폴백이 없어 stub 가능)으로 생긴 빈 값을
      * 읽기측에서 복원한다. SLS-1-164의 검증된 1차 수정 대상.
@@ -188,5 +251,6 @@
     }
 
     window.SoilLogRecord = { buildSoilLogRecord, resolveParcelCategory, resolveParcelPurpose,
-        cropsFromDisplay, cropSplitCountOf, subLotDisplayNumber };
+        cropsFromDisplay, cropSplitCountOf, subLotDisplayNumber, subLotNumberAt,
+        PYEONG_TO_SQM, cropAreaM2, totalAreaM2, splitMountainSuffix, cropsFromImport, registrationParcelView };
 })();

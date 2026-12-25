@@ -633,6 +633,32 @@
             </p>
         </div>
 
+        <!-- 하위필지 접수 (SLS-1-315) -->
+        <div class="settings-card" id="subLotSettingSection">
+            <h2>
+                <span>🧩</span>
+                하위필지 접수
+            </h2>
+
+            <div class="form-group">
+                <label style="display: flex; gap: 0.5rem; align-items: center; cursor: pointer;">
+                    <input type="checkbox" id="subLotSettingToggle">
+                    토양 접수에서 하위필지 지번 입력칸 사용
+                </label>
+            </div>
+
+            <div style="display: flex; gap: 1rem; align-items: center;">
+                <span id="subLotSettingSaveStatus" style="font-size: 0.8rem; color: #16a34a; display: none;">저장됨</span>
+            </div>
+
+            <p class="help-text">
+                켜면 토양 새 접수·수정의 필지 카드에 하위필지 지번 입력칸이 나옵니다. 하위필지는 접수번호 하나 안에서 <code>5-1</code>, <code>5-2</code>로 표시되고, 하위필지가 있는 필지는 작물이 여러 개여도 접수번호가 하나입니다.
+                끄면 입력칸만 숨고, 이미 하위필지가 있는 접수는 계속 보이며 엑셀·흙토람으로도 그대로 나갑니다.
+                「한 시료로 묶음」과 같은 접수에서 함께 쓸 수 있습니다.
+                이 설정은 이 PC에만 저장되며 다른 PC와 동기화되지 않습니다.
+            </p>
+        </div>
+
         <!-- 네트워크 접근 제어 (웹 환경용) -->
         <div class="settings-card" id="networkAccessSection" style="display:none;">
             <h2>

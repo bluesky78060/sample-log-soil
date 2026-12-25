@@ -134,13 +134,13 @@ describe('stripTags', () => {
 })
 
 describe('rowsOf — 흙토람 행 키와 같다', () => {
-    it('필지 없음·작물 없음·빈 하위 지번·하위 지번 작물', () => {
+    it('필지 없음·작물 없음(대표 지번 행 하나)·빈 하위 지번·하위 지번 작물', () => {
         expect(R.rowsOf({ id: 'n', parcels: [] }).map(r => r.key)).toEqual(['n_0_0'])
         const l = { id: 'k', parcels: [
             { crops: [], subLots: ['a', { lotAddress: 'b', crops: [{ name: '상추' }, { name: '시금치' }] }] },
             { subLots: [] },
         ] }
-        expect(R.rowsOf(l).map(r => r.key)).toEqual(['k_0_s0_c0', 'k_0_s1_c0', 'k_0_s1_c1', 'k_1_c0'])
+        expect(R.rowsOf(l).map(r => r.key)).toEqual(['k_0_c0', 'k_0_s0_c0', 'k_0_s1_c0', 'k_0_s1_c1', 'k_1_c0'])
     })
 })
 

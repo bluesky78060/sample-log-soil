@@ -2172,10 +2172,30 @@ class CompostSampleManager extends window.BaseSampleManager {
             : log);
     }
 
+    /** 병합은 지금 기록을 그대로 둔다 — 고치던 기록이 빠졌거나 같은 id(자료형만 달라도)로 새 기록이 붙었을 때만 건드린 것이다 */
+    _importTouchesEdit(data) {
+        const ids = new Set([this.editingId, ...(this.editingGroupIds || [])]
+            .filter(v => v !== null && v !== undefined && v !== '').map(String));
+        if (ids.size === 0) return false;
+        const edited = this.sampleLogs.filter(l => ids.has(String(l.id)));
+        if (edited.length === 0 || !edited.every(l => data.includes(l))) return true;
+        const current = new Set(this.sampleLogs);
+        return data.some(l => !current.has(l) && ids.has(String(l?.id)));
+    }
+
     setupJSONHandlers() {
         const jsonHandlerOptions = {
             getData: () => this.sampleLogs,
-            setData: (data) => { this.sampleLogs = this._withExplicitHeuktoramConsent(data); },
+            setData: (data) => {
+                // 고치던 폼은 옛 기록 기준이다 — 가져오기가 그 기록을 바꿨으면 저장할 때 가져온 기록을 폼 값으로 덮는다
+                const touched = this._importTouchesEdit(data);
+                this.sampleLogs = this._withExplicitHeuktoramConsent(data);
+                if (touched) {
+                    this.resetForm();
+                    if (this.receptionNumberInput) this.receptionNumberInput.value = this.generateNextReceptionNumber();
+                    this.showToast('가져오기로 대장이 바뀌어 고치던 수정을 취소했습니다.', 'info');
+                }
+            },
             saveData: () => this.saveLogs(),
             renderData: () => this.filterAndRenderLogs(),
             showToast: window.showToast

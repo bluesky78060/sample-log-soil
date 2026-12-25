@@ -719,6 +719,22 @@ if (saveDefaultSidoBtn) {
 
 loadDefaultSido();
 
+// ========================================
+// 하위필지 접수 (SLS-1-315) — PC별, 기본 끔
+// ========================================
+const subLotToggle = document.getElementById('subLotSettingToggle');
+if (subLotToggle && window.SubLotSetting) {
+    subLotToggle.checked = window.SubLotSetting.isEnabled(localStorage);
+    subLotToggle.addEventListener('change', () => {
+        window.SubLotSetting.setEnabled(localStorage, subLotToggle.checked);
+        const statusEl = document.getElementById('subLotSettingSaveStatus');
+        if (statusEl) {
+            statusEl.style.display = 'inline';
+            setTimeout(() => { statusEl.style.display = 'none'; }, 2000);
+        }
+    });
+}
+
 // 초기화
 loadSavedConfig();
 renderMigrationList();

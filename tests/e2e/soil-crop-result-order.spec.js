@@ -118,7 +118,8 @@ test.describe('작물·필지·하위 지번을 지워도 검정결과는 제 �
         await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
         await page.locator('.remove-sub-lot').first().click();
         await save(page);
-        expect(await heuktoramPh(page)).toEqual({ 고추: '6.1', '내성리 5-9:시금치': '7.2' });
+        // 지운 하위 지번의 작물은 상위 필지로 되돌아가며 제 결과를 데려간다 (SLS-1-315)
+        expect(await heuktoramPh(page)).toEqual({ 고추: '6.1', 상추: '7.1', '내성리 5-9:시금치': '7.2' });
     });
     test('저장된 접수에는 수정 화면 표시(_resultKey·_wasString)가 남지 않는다', async ({ page }) => {
         const x = rec('x', '7', ['고추', '배추']);

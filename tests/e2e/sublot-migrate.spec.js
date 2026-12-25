@@ -132,3 +132,30 @@ test.describe('A1·A2 — 옛 꼬리표가 상위 작물 전부였던 필지', (
         expect(await heuktoramPh(page)).toEqual([['9', '', ''], ['9-1', '내성리 5-1:깨', '7.1']]);
     });
 });
+
+test.describe('A1 — 복원 경로도 로드와 같이 옮긴다 (electron PR #65 재리뷰 MAJOR 2)', () => {
+    test('JSON 가져오기(대체)로 들어온 옛 꼬리표를 옮기고, 같은 세션 대장 엑셀도 하위필지 행으로 낸다', async ({ page }) => {
+        await openSoil(page, [rec('o', '3', [{ name: '콩', area: '10', unit: 'm2' }], [])], {});
+        page.removeAllListeners('dialog');
+        page.on('dialog', (d) => d.dismiss()); // 가져오기 확인창: 대체
+        await page.setInputFiles('#loadJsonInput', { name: 'old.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([legacy()])) });
+        await migrated(page);
+        expect((await stored(page))[0]).toMatchObject({ own: ['고추'], sub: ['깨'], cropsDisplay: '고추' });
+        expect(await listRows(page)).toEqual([['7', '내성리 5', '고추', '100㎡'], ['7-1', '내성리 5-1', '깨', '30㎡']]);
+    });
+
+    test('자동저장 파일 복원으로 들어온 옛 꼬리표도 옮긴다', async ({ page }) => {
+        await openSoil(page, [], {});
+        await page.evaluate(async (log) => {
+            const W = /** @type {any} */ (window);
+            const m = W.soilManager;
+            W.isElectron = true;
+            m.FileAPI = { ...(m.FileAPI || {}), autoSavePath: '/tmp/합성' };
+            m.sampleLogs = [];
+            W.loadFromAutoSaveFile = async () => [log];
+            await m.loadAutoSaveForSelectedYear();
+        }, legacy());
+        await migrated(page);
+        expect((await stored(page))[0]).toMatchObject({ own: ['고추'], sub: ['깨'] });
+    });
+});

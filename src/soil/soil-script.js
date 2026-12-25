@@ -4986,6 +4986,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 this.receptionNumberInput.value = this.generateNextReceptionNumber();
             }
             this.log(`${this.selectedYear}년 자동 저장 데이터 로드:`, autoSaveData.length, '건');
+            await this._migrateLegacySubLots(this.selectedYear); // 로드와 같다 — 복원본에도 옛 배정이 있다
         }
     }
 
@@ -5947,7 +5948,13 @@ class SoilSampleManager extends window.BaseSampleManager {
                 }
                 this.sampleLogs = data;
             },
-            saveData: () => { this.saveLogs(); this.firebaseBatchSync(); },
+            saveData: async () => {
+                this.saveLogs();
+                // 가져온 옛 대장에도 옛 배정이 있다 — 로드와 같이 옮긴 뒤 올린다(먼저 올리면 늦게 끝난 옛 모양이 덮을 수 있다)
+                await this._migrateLegacySubLots(this.selectedYear).catch(err =>
+                    (window.logger?.error || console.error)('가져온 대장의 하위필지 배정 이관 실패:', err));
+                this.firebaseBatchSync();
+            },
             renderData: () => this.filterAndRenderLogs(),
             showToast: (msg, type) => this.showToast(msg, type),
             deduplicateById: true
@@ -6295,6 +6302,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 if (this.receptionNumberInput) {
                     this.receptionNumberInput.value = this.generateNextReceptionNumber();
                 }
+                await this._migrateLegacySubLots(this.selectedYear);
             }
         }
 

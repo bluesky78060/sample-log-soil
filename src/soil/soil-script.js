@@ -3148,6 +3148,28 @@ class SoilSampleManager extends window.BaseSampleManager {
         return RR.tagCrops(crops, RR.rowKeySet(log), log.id, pi);
     }
 
+    /** 단건 수정 화면의 필지 카드 하나 — 결과 이동 표시를 단다 (SLS-1-314·315) */
+    _editParcelOf(log, parcel, pi, parcelId, singleParcel) {
+        const R = window.SoilLogRecord || {};
+        const crops = this._editCropsOf(log, parcel, pi, singleParcel);
+        const newParcel = {
+            id: parcelId,
+            lotAddress: parcel.lotAddress || (singleParcel ? (log.lotAddress || '') : ''),
+            isMountain: parcel.isMountain || false,
+            subLots: window.SoilResultRemap.tagSubLots(parcel.subLots, log.id, pi),
+            crops,
+            category: R.resolveParcelCategory ? R.resolveParcelCategory(parcel.category, log) : (parcel.category || ''),
+            purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, log) : (parcel.purpose || ''),
+            note: parcel.note || ''
+        };
+        // 작물 없는 대표 지번 행의 결과는 그 지번이 잇는다 (SLS-1-315). 옮길 작물이 그 키를 들고 있으면 주지 않는다
+        const vacantKey = window.SoilResultRemap.mainKey(log.id, pi, 0);
+        if (crops.length === 0 && window.SoilResultRemap.rowKeySet(log).has(vacantKey)) newParcel._vacantResultKey = vacantKey;
+        // 로드 이관을 건너뛴 옛 꼬리표(옮기면 잃는 결과가 있음)는 여기서 옮긴다 — 저장 때 확인창이 묻는다
+        window.SubLotIdentity.migrateParcels([newParcel]);
+        return newParcel;
+    }
+
     populateFormForEdit(log) {
         this._editSession = (this._editSession || 0) + 1;
         this.editingLogId = log.id;
@@ -3218,28 +3240,12 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (this.parcelsContainer) this.parcelsContainer.innerHTML = '';
 
         if (log.parcels && log.parcels.length > 0) {
-            const R = window.SoilLogRecord || {};
             // crops/lotAddress 폴백은 단일 필지 로그에서만 — 최상위 cropsDisplay/area/lotAddress는
             // 레코드 단위 권위필드라 다필지 레코드에선 어느 필지 것인지 모호(방어적 게이트)
             const singleParcel = log.parcels.length === 1;
             log.parcels.forEach((parcel, pi) => {
                 const parcelId = `parcel-${this.parcelIdCounter++}`;
-                const crops = this._editCropsOf(log, parcel, pi, singleParcel);
-                const newParcel = {
-                    id: parcelId,
-                    lotAddress: parcel.lotAddress || (singleParcel ? (log.lotAddress || '') : ''),
-                    isMountain: parcel.isMountain || false,
-                    subLots: window.SoilResultRemap.tagSubLots(parcel.subLots, log.id, pi),
-                    crops,
-                    category: R.resolveParcelCategory ? R.resolveParcelCategory(parcel.category, log) : (parcel.category || ''),
-                    purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, log) : (parcel.purpose || ''),
-                    note: parcel.note || ''
-                };
-                // 작물 없는 대표 지번 행의 결과는 그 지번이 잇는다 (SLS-1-315). 옮길 작물이 그 키를 들고 있으면 주지 않는다
-                const vacantKey = window.SoilResultRemap.mainKey(log.id, pi, 0);
-                if (crops.length === 0 && window.SoilResultRemap.rowKeySet(log).has(vacantKey)) newParcel._vacantResultKey = vacantKey;
-                // 로드 이관을 건너뛴 옛 꼬리표(옮기면 잃는 결과가 있음)는 여기서 옮긴다 — 저장 때 확인창이 묻는다
-                window.SubLotIdentity.migrateParcels([newParcel]);
+                const newParcel = this._editParcelOf(log, parcel, pi, parcelId, singleParcel);
                 this.parcels.push(newParcel);
                 this.renderParcelCard(newParcel, this.parcels.length);
             });

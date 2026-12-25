@@ -154,7 +154,7 @@
         if (!Array.isArray(log.parcels)) return log;
         return {
             ...log,
-            parcels: log.parcels.map(({ _vacantResultKey, ...p }) => ({ // eslint-disable-line no-unused-vars
+            parcels: log.parcels.map(({ _vacantResultKey, ...p }) => ({
                 ...p,
                 crops: Array.isArray(p.crops) ? p.crops.map(cleanCrop) : p.crops,
                 subLots: Array.isArray(p.subLots) ? p.subLots.map(cleanSub) : p.subLots

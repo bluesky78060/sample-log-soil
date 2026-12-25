@@ -2265,7 +2265,7 @@
                 const g = it.member?.group;
                 if (it.status === 'sub') {
                     if (!subLotsOf.has(g)) subLotsOf.set(g, []);
-                    subLotsOf.get(g).push({ lotAddress: it.rec.lotAddress || '', cropsDisplay: it.rec.cropsDisplay, area: it.rec.area });
+                    subLotsOf.get(g).push({ k: it.member.k, lotAddress: it.rec.lotAddress || '', cropsDisplay: it.rec.cropsDisplay, area: it.rec.area });
                 } else if (it.member?.role === 'crop' && isSavedItem(it)) {
                     if (!cropsOf.has(g)) cropsOf.set(g, []);
                     cropsOf.get(g).push(it);
@@ -2293,7 +2293,8 @@
                     const g = it.member?.group;
                     if (g) {
                         if (!slot) rec.groupId = idFor('s', g.id);
-                        rec.subLots = subLotsOf.get(g) || [];
+                        // 하위필지 번호는 자리 순서로 셈한다 — 파일의 행 순서가 아니라 하위번호 순서로 넣는다
+                        rec.subLots = (subLotsOf.get(g) || []).sort((a, b) => a.k - b.k).map(({ k: _k, ...lot }) => lot);
                         if (g.cropSplitCount > 1) { rec.cropIndex = 1; rec.cropSplitCount = g.cropSplitCount; }
                     }
                     const saved = mgr.addImportedRecord(rec);

@@ -12,7 +12,7 @@ const ROWS = [
     '7\t김철수\t010-0000-3173\t내성리 7\t무\t30',
 ];
 
-async function openAndPaste(page, autoNumber) {
+async function openAndPaste(page, autoNumber, rows = ROWS) {
     await page.goto('/soil/');
     await page.waitForFunction(() => typeof window.soilManager !== 'undefined');
     await page.evaluate(() => { localStorage.clear(); });
@@ -22,7 +22,7 @@ async function openAndPaste(page, autoNumber) {
     const modal = page.locator('#soilImporterModal');
     await expect(modal).toBeVisible();
     await modal.locator('input[name="sriMode"][value="paste"]').check();
-    await modal.locator('[data-el="textarea"]').fill([HEADER, ...ROWS].join('\n'));
+    await modal.locator('[data-el="textarea"]').fill([HEADER, ...rows].join('\n'));
     await modal.locator('[data-act="automap"]').click();
     const box = modal.locator('[data-el="autoNumber"]');
     if ((await box.isChecked()) !== autoNumber) await box.click();
@@ -60,3 +60,20 @@ for (const [auto, lead, other] of [[true, '1', '2'], [false, '5', '7']]) {
         expect((await listNumbers(page)).sort()).toEqual([lead, `${lead}-1`, `${lead}-2`, other].sort());
     });
 }
+
+test('하위번호 행이 번호 순서와 다르게 와도 하위필지는 번호 순서로 저장된다', async ({ page }) => {
+    const modal = await openAndPaste(page, false, [
+        '5\t홍길동\t010-0000-3172\t내성리 5\t고추\t100',
+        '5-2\t홍길동\t010-0000-3172\t내성리 B\t벼\t200',
+        '5-1\t홍길동\t010-0000-3172\t내성리 A\t콩\t50',
+    ]);
+    expect(await modal.locator('.sri-pv-table tbody tr td:nth-child(2)').allTextContents()).toEqual(['5', '5-2', '5-1']);
+    await modal.locator('[data-act="import"]').click();
+    await expect(modal).toBeHidden();
+    expect((await stored(page)).map(({ group, ...l }) => l)).toEqual([
+        { no: '5', crops: ['고추:100'], sub: ['내성리 A:콩', '내성리 B:벼'], split: 0 },
+    ]);
+    await page.click('.nav-btn[data-view="list"]');
+    const rows = await page.evaluate(() => window.soilManager.currentFlatRows.map((r) => `${r._displayNumber} ${r._lotAddress}`));
+    expect(rows).toEqual(['5 내성리 5', '5-1 내성리 A', '5-2 내성리 B']);
+});

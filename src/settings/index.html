@@ -84,6 +84,14 @@
             background: #FAFAF9;
         }
 
+        /* 체크박스·라디오는 입력칸이 아니다 — 위 전체 너비 규칙을 되돌린다 */
+        .form-group input[type="checkbox"],
+        .form-group input[type="radio"] {
+            width: auto;
+            padding: 0;
+            flex: none;
+        }
+
         .form-group input:focus,
         .form-group select:focus {
             outline: none;

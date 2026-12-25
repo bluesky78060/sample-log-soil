@@ -118,3 +118,48 @@ test.describe('B5 — 「초기화」는 수정을 끝낸다', () => {
         expect(await page.locator('#navSubmitBtn').getAttribute('title')).toBe('접수 등록');
     });
 });
+
+test.describe('퇴비 화면 — 같은 경로 (B8)', () => {
+    function compostRec(id, rn, over = {}) {
+        const now = new Date().toISOString();
+        return Object.assign({ id, receptionNumber: rn, date: `${YEAR}-03-01`, name: `퇴비${rn}`, phoneNumber: '010-0000-3171',
+            farmName: '시험농장', sampleType: '퇴비', isComplete: false, createdAt: now, updatedAt: now }, over);
+    }
+    async function openCompost(page, logs, answer) {
+        await page.goto('/compost/');
+        await page.evaluate(({ y, logs }) => {
+            localStorage.clear();
+            localStorage.setItem(`compostSampleLogs_${y}`, JSON.stringify(logs));
+        }, { y: YEAR, logs });
+        await page.reload();
+        await page.waitForFunction(() => !!(/** @type {any} */ (window).compostManager || /** @type {any} */ (window).sampleManager),
+            { timeout: 15000 });
+        page.on('dialog', (d) => (answer === 'accept' ? d.accept() : d.dismiss()));
+    }
+    const compostEdit = (page) => page.evaluate(() => {
+        const m = /** @type {any} */ (window).compostManager || /** @type {any} */ (window).sampleManager;
+        return m.editingId;
+    });
+
+    test('수정 중 대체 가져오기로 고치던 기록이 바뀌면 수정을 취소한다', async ({ page }) => {
+        await openCompost(page, [compostRec('c1', '1')], 'dismiss');
+        await page.evaluate(() => {
+            const m = /** @type {any} */ (window).compostManager || /** @type {any} */ (window).sampleManager;
+            m.editSample('c1');
+        });
+        expect(await compostEdit(page)).toBe('c1');
+        await importJson(page, [compostRec('c1', '1', { farmName: '가져온농장' })]);
+        await expect.poll(() => compostEdit(page)).toBeNull();
+    });
+
+    test('수정 중 무관한 병합은 입력을 둔다', async ({ page }) => {
+        await openCompost(page, [compostRec('c1', '1')], 'accept');
+        await page.evaluate(() => {
+            const m = /** @type {any} */ (window).compostManager || /** @type {any} */ (window).sampleManager;
+            m.editSample('c1');
+        });
+        await importJson(page, [compostRec('c9', '9')]);
+        await expect.poll(() => page.evaluate((y) => JSON.parse(localStorage.getItem(`compostSampleLogs_${y}`) || '[]').length, YEAR)).toBe(2);
+        expect(await compostEdit(page)).toBe('c1');
+    });
+});

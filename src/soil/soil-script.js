@@ -869,6 +869,25 @@ class SoilSampleManager extends window.BaseSampleManager {
         return !!(this.editingLogId || this.editingGroupId || (this.editingGroupLogs || []).length);
     }
 
+    /**
+     * 가져오기가 고치던 접수를 건드리는가. 병합은 지금 기록을 그대로 두므로 무관한 병합이면 입력을 둔다.
+     * 고치던 기록이 빠졌거나(대체), 같은 id(자료형만 달라도)·같은 그룹·같은 묶음으로 새 기록이 붙으면 건드린 것이다 —
+     * 저장 때 폼 값이 가져온 기록을 덮거나 그룹 저장이 새 기록을 삼킨다.
+     */
+    _importTouchesEdit(data) {
+        if (!this._isEditing()) return false;
+        const editIds = new Set([this.editingLogId, ...(this.editingGroupLogs || []).map(l => l.id)]
+            .filter(v => v !== null && v !== undefined && v !== '').map(String));
+        const edited = this.sampleLogs.filter(l => editIds.has(String(l.id)));
+        if (edited.length === 0 || !edited.every(l => data.includes(l))) return true;
+        const groups = new Set([this.editingGroupId, ...edited.map(l => l.groupId)].filter(Boolean));
+        const bundles = new Set(edited.map(l => window.SampleBundle?.bundleIdOf?.(l)).filter(Boolean));
+        const current = new Set(this.sampleLogs);
+        return data.some(l => !current.has(l) && (editIds.has(String(l?.id))
+            || (l?.groupId && groups.has(l.groupId))
+            || bundles.has(window.SampleBundle?.bundleIdOf?.(l))));
+    }
+
     /** 다른 연도로 가면 고치던 수정을 버린다 — 남기면 이전 연도의 그룹을 새 연도에 저장한다 */
     syncYearSelects(newYear) {
         if (String(newYear) !== String(this.selectedYear) && (this.editingLogId || this.editingGroupId)) {
@@ -5944,8 +5963,8 @@ class SoilSampleManager extends window.BaseSampleManager {
             inputElement: loadJsonInput,
             getData: () => this.sampleLogs,
             setData: (data) => {
-                // 같은 ID 로 들어와도 고치던 폼은 옛 기록 기준이다 — 남기면 저장할 때 가져온 기록을 덮는다
-                if (this.editingLogId || this.editingGroupId) {
+                // 고치던 폼은 옛 기록 기준이다 — 가져오기가 그 접수를 건드렸으면 남길 때 저장이 가져온 기록을 덮는다
+                if (this._importTouchesEdit(data)) {
                     this.cancelEditMode();
                     this.showToast('가져오기로 대장이 바뀌어 고치던 수정을 취소했습니다.', 'info');
                 }

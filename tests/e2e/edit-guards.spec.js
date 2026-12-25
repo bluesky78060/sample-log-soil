@@ -73,3 +73,35 @@ test.describe('B3 — 수정 중 다른 접수를 지워도 수정 중인 접수
         expect(await editState(page)).toMatchObject({ log: null, btn: false, number: '9' });
     });
 });
+
+test.describe('B4 — 수정 중 JSON 병합', () => {
+    test('고치던 접수와 무관한 병합은 입력을 둔다', async ({ page }) => {
+        await openSoil(page, [rec('a', '5')]);
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await page.fill('#phoneNumber', '010-1111-2222');
+        await importJson(page, [rec('n', '30')]);
+        await expect.poll(async () => (await stored(page)).length).toBe(2);
+        expect(await editState(page)).toMatchObject({ log: 'a', btn: true, phone: '010-1111-2222' });
+        await page.click('#navSubmitBtn');
+        await expect.poll(async () => (await stored(page)).find((r) => r[0] === 'a')?.[3]).toBe('010-1111-2222');
+        expect((await stored(page)).map((r) => r[0])).toEqual(['a', 'n']);
+    });
+
+    test('같은 그룹으로 붙은 새 기록이 있으면 수정을 취소한다 — 그룹 저장이 그 기록을 삼키지 않게', async ({ page }) => {
+        await openSoil(page, [rec('a', '5'), rec('b', '5-1', { groupId: 'G-a' })]);
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await importJson(page, [rec('n', '5-2', { groupId: 'G-a' })]);
+        await expect.poll(async () => (await stored(page)).length).toBe(3);
+        expect(await editState(page)).toMatchObject({ log: null, group: null, btn: false });
+    });
+
+    test('자료형만 다른 같은 id(1 과 "1")가 붙으면 수정을 취소한다 — 폼 값이 가져온 기록을 덮지 않게', async ({ page }) => {
+        await openSoil(page, [rec('1', '5')]);
+        await page.locator('#logTableBody tr[data-id="1"] .btn-edit').first().click();
+        await page.fill('#phoneNumber', '010-1111-3333');
+        await importJson(page, [rec(1, '40', { groupId: 'G-other', phoneNumber: '010-9999-0000' })]);
+        await expect.poll(async () => (await stored(page)).length).toBe(2);
+        expect(await editState(page)).toMatchObject({ log: null, group: null, btn: false });
+        expect(await stored(page)).toContainEqual(['1', 'number', '40', '010-9999-0000']);
+    });
+});

@@ -18,6 +18,10 @@ import { join } from 'node:path'
 //    해법은 한 시료 안의 **연속 번호**다. 작물을 먼저 세고 하위 지번이 잇는다.
 //      503   본지번 주작물 / 503-1 본지번 추가작물 / 503-2·503-3 하위 지번
 //
+// SLS-1-315: 새 등록은 sample-log-electron 규칙을 따른다 — 하위 지번이 있는 필지는 작물이 몇 개든
+//    레코드 1건이고 `-N`은 하위 지번만 쓴다. 위 연속 번호는 그 전에 저장된 레코드(cropSplitCount)를
+//    읽을 때만 쓰인다 — 아래 「옛 레코드」 시험이 그것을 지킨다.
+//
 // ⚠️ 접수번호는 성적서·흙토람으로 나가는 **대외 식별자**다. 화면마다 다르면 안 된다.
 //    그래서 목록·내보내기·흙토람이 `subLotDisplayNumber` 하나를 공유한다.
 const SRC = readFileSync(join(process.cwd(), 'src', 'soil', 'soil-log-record.js'), 'utf8')
@@ -41,11 +45,11 @@ describe('하위 지번 번호 (SLS-1-265)', () => {
         R = window.SoilLogRecord
     })
 
-    /** soil-script.js의 _buildLogsForParcels와 같은 순서로 레코드를 만든다 */
-    function buildRecords(parcel, { base = 503, isFill = false } = {}) {
+    /** soil-script.js의 _buildLogsForParcels와 같은 순서로 레코드를 만든다. legacy=SLS-1-265 시절 저장 방식 */
+    function buildRecords(parcel, { base = 503, isFill = false, legacy = false } = {}) {
         const valid = parcel.crops.filter((c) => c.name.trim())
         const b = isFill ? `F${base}` : String(base)
-        if (valid.length <= 1) {
+        if (valid.length <= 1 || (!legacy && parcel.subLots.length > 0)) {
             return [R.buildSoilLogRecord(parcel, {
                 receptionNumber: b, commonData: COMMON, index: 0, totalParcels: 1,
             })]
@@ -78,10 +82,19 @@ describe('하위 지번 번호 (SLS-1-265)', () => {
         ['작물1 / 하위0', ['벼'], [], ['503']],
         ['작물1 / 하위2', ['벼'], ['101', '102'], ['503', '503-1', '503-2']],
         ['작물2 / 하위0', ['벼', '콩'], [], ['503', '503-1']],
-        ['작물2 / 하위2', ['벼', '콩'], ['101', '102'], ['503', '503-1', '503-2', '503-3']],
-        ['작물3 / 하위1', ['벼', '콩', '팥'], ['101'], ['503', '503-1', '503-2', '503-3']],
+        ['작물2 / 하위2', ['벼', '콩'], ['101', '102'], ['503', '503-1', '503-2']],
+        ['작물3 / 하위1', ['벼', '콩', '팥'], ['101'], ['503', '503-1']],
     ])('%s → 번호가 겹치지 않고 이어진다', (_label, crops, subs, expected) => {
         const nums = allNumbers(buildRecords(parcelOf(crops, subs)))
+        expect(nums).toEqual(expected)
+        expect(new Set(nums).size, `번호가 겹쳤다: ${nums.join(', ')}`).toBe(nums.length)
+    })
+
+    it.each([
+        ['작물2 / 하위2', ['벼', '콩'], ['101', '102'], ['503', '503-1', '503-2', '503-3']],
+        ['작물3 / 하위1', ['벼', '콩', '팥'], ['101'], ['503', '503-1', '503-2', '503-3']],
+    ])('옛 분할 레코드 %s → 저장된 대로 이어진다', (_label, crops, subs, expected) => {
+        const nums = allNumbers(buildRecords(parcelOf(crops, subs), { legacy: true }))
         expect(nums).toEqual(expected)
         expect(new Set(nums).size, `번호가 겹쳤다: ${nums.join(', ')}`).toBe(nums.length)
     })
@@ -93,14 +106,14 @@ describe('하위 지번 번호 (SLS-1-265)', () => {
     })
 
     it('하위 지번은 주작물 레코드에만 붙는다 — 형제에 붙으면 두 번 나간다', () => {
-        const recs = buildRecords(parcelOf(['벼', '콩'], ['101', '102']))
+        const recs = buildRecords(parcelOf(['벼', '콩'], ['101', '102']), { legacy: true })
         expect(recs[0].parcels[0].subLots.map((s) => s.lotAddress)).toEqual(['101', '102'])
         expect(recs[1].parcels[0].subLots, '형제 레코드에도 하위 지번이 붙었다').toEqual([])
     })
 
     it('성토(F 접두)도 그대로 이어진다', () => {
         const nums = allNumbers(buildRecords(parcelOf(['벼', '콩'], ['101', '102']), { isFill: true }))
-        expect(nums).toEqual(['F503', 'F503-1', 'F503-2', 'F503-3'])
+        expect(nums).toEqual(['F503', 'F503-1', 'F503-2'])
     })
 
     it('작물을 2개→1개로 줄이면 하위 지번이 -1부터 다시 매겨진다 (그룹 수정)', () => {

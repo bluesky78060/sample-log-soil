@@ -864,9 +864,10 @@ class SoilSampleManager extends window.BaseSampleManager {
         const label = SB.labelOf(members);
         const numbers = [...members].sort((a, b) => SB.compareReceptionNumbers(a.receptionNumber, b.receptionNumber))
             .map(l => l.receptionNumber).join(', ');
+        const allSubs = this.subLotsGoingWith(members);
         if (confirm(
             `한 시료로 묶인 번호(${numbers})가 ${members.length}건 있습니다.\n` +
-            `[확인] 묶음 ${label} 전체 삭제\n` +
+            `[확인] 묶음 ${label} 전체 삭제${allSubs ? ` — ${allSubs} 포함` : ''}\n` +
             '[취소] 다음 화면에서 이 번호만 삭제할지 고릅니다'
         )) {
             this.deleteBundle(SB.bundleIdOf(targetLog));
@@ -879,7 +880,9 @@ class SoilSampleManager extends window.BaseSampleManager {
             ? `\n⚠️ ${targetLog.receptionNumber}번은 이 묶음의 대표번호입니다. 지우면 ${nextRep.receptionNumber}번이 대표가 됩니다.`
             : '';
         const dissolveNote = SB.isTrivial(rest) ? '\n남는 번호가 하나뿐이라 묶음이 풀립니다.' : '';
-        if (confirm(`${targetLog.receptionNumber}번만 삭제하시겠습니까?${repNote}${dissolveNote}`)) {
+        const ownSubs = this.subLotsGoingWith([targetLog]);
+        const subNote = ownSubs ? `\n${ownSubs}도 함께 삭제됩니다.` : '';
+        if (confirm(`${targetLog.receptionNumber}번만 삭제하시겠습니까?${subNote}${repNote}${dissolveNote}`)) {
             this.deleteSample(targetLog.id, targetLog.receptionNumber);
         }
     }
@@ -1166,9 +1169,12 @@ class SoilSampleManager extends window.BaseSampleManager {
                 ? this.generateNextFillReceptionNumber(landClass1)
                 : String(this.getNextNumberForClass(this.selectedYear, landClass1)));
 
-        const lotAddress = src.lotAddress || '';
-        const cropsDisplay = src.cropsDisplay || '-';
-        const area = (src.area != null ? String(src.area) : '0');
+        // 대장 왕복 (SLS-1-315): ` (산)`은 산 표시로, `고추, 배추`는 작물 둘로 되돌린다
+        const { lotAddress, isMountain } = window.SoilLogRecord.splitMountainSuffix(src.lotAddress);
+        const crops = window.SoilLogRecord.cropsFromImport(src.cropsDisplay, src.area);
+        const cropsDisplay = crops.map(c => c.name).join(', ') || '-';
+        // 작물명 없이 면적만 온 행은 종전대로 면적을 남긴다
+        const area = (crops.length > 0 ? window.SoilLogRecord.totalAreaM2(crops) : (parseFloat(src.area) || 0)).toString();
         const nowISO = new Date().toISOString();
 
         const newLog = {
@@ -1202,11 +1208,9 @@ class SoilSampleManager extends window.BaseSampleManager {
             parcels: [{
                 id: crypto.randomUUID(),
                 lotAddress,
-                isMountain: false,
+                isMountain,
                 subLots: [],
-                crops: cropsDisplay && cropsDisplay !== '-'
-                    ? [{ name: cropsDisplay, area: (parseFloat(area) || 0).toString() }]
-                    : [],
+                crops,
                 category: src.subCategory || '',
                 purpose: src.purpose || '',
                 // 🚨 여기에 src.note를 넣지 않는다 (SLS-1-241). parcel.note는 **주소 필드**이고
@@ -1219,7 +1223,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 note: ''
             }],
             lotAddress,
-            area: (parseFloat(area) || 0).toString(),
+            area,
             cropsDisplay
         };
 
@@ -1398,6 +1402,8 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     updateParcelsData() {
+        // 예전 드롭다운이 남긴 '[object Object]'·사라진 하위필지를 가리키는 배정을 저장 전에 정리한다 (SLS-1-315)
+        window.SubLotIdentity.normalizeParcels(this.parcels);
         if (this.parcelsDataInput) {
             this.parcelsDataInput.value = JSON.stringify(this.parcels);
         }
@@ -1449,10 +1455,10 @@ class SoilSampleManager extends window.BaseSampleManager {
 
     // 필지 카드 마크업 문자열을 생성한다 (sanitizeHTML 적용 전 원본)
     _buildParcelCardHTML(parcel, parcelNumber) {
-        // 하위필지 입력칸은 옛 하위필지가 있는 필지에서만 보인다 (SLS-1-312).
-        // 한 시료의 여러 지번은 지번마다 번호를 주고 「한 시료로 묶음」으로 표시한다.
+        // 하위필지 입력칸은 설정 「하위필지 접수」를 켠 PC이거나 이미 하위필지가 있는 필지에서 보인다 (SLS-1-315).
+        // 설정을 끈 PC에서는 한 시료의 여러 지번을 지번마다 번호를 주고 「한 시료로 묶음」으로 표시한다 (SLS-1-312).
         // 카드를 그릴 때 한 번 정한다 — 수정 중 하위필지를 다 지워도 그 편집 동안은 칸이 남는다.
-        const showSubLots = Array.isArray(parcel.subLots) && parcel.subLots.length > 0;
+        const showSubLots = window.SubLotSetting.showInputFor(parcel, window.SubLotSetting.isEnabled(window.localStorage));
         return `
             ${this._buildParcelCardHeader(parcel, parcelNumber)}
             <div class="parcel-form-grid${showSubLots ? '' : ' no-sublots'}">
@@ -2028,19 +2034,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
     }
 
-    /** 하위 지번은 문자열(옛 자료)이거나 { lotAddress, crops } 객체다 — 수정 화면은 문자열도 객체로 연다 (SLS-1-314) */
-    _subLotAddress(lot) {
-        return typeof lot === 'string' ? lot : (lot?.lotAddress || '');
-    }
-
     getSubLotLabel(subLotTarget, parcel) {
-        if (!subLotTarget || subLotTarget === 'all') return '';
-        if (!parcel.subLots || parcel.subLots.length === 0) return '';
-        const idx = parcel.subLots.map(this._subLotAddress).indexOf(subLotTarget);
-        if (idx >= 0) {
-            return `[${subLotTarget}]`;
-        }
-        return '';
+        return window.SubLotIdentity.labelOf(subLotTarget, parcel?.subLots);
     }
 
     // ========================================
@@ -2050,10 +2045,15 @@ class SoilSampleManager extends window.BaseSampleManager {
     openCropAreaModal(parcelId) {
         this.currentParcelIdForCrop = parcelId;
         const parcel = this.parcels.find(p => p.id === parcelId);
-        this.tempCropAreas = parcel.crops.map(c => ({
+        // 상위 작물 + 하위필지 작물을 함께 모은다 — 배정이 실제 이동이라 하위필지 작물도 보여야 되돌리거나 옮길 수 있다 (SLS-1-315)
+        this.tempCropAreas = window.SubLotIdentity.collectCrops(parcel).map(c => ({
             ...c,
-            subLotTarget: c.subLotTarget || 'all'
+            subLotTarget: window.SubLotIdentity.resolveForEdit(c.subLotTarget, parcel.subLots)
         }));
+        // 상위 작물이 없으면 하위필지 작물만 보여 첫 줄에 쓴 작물이 하위필지 것으로 바뀐다 — 빈 상위 줄을 앞에 둔다
+        if (this.tempCropAreas.length > 0 && !(parcel.crops || []).length) {
+            this.tempCropAreas.unshift({ name: '', area: '', code: '', subLotTarget: 'all' });
+        }
         this.renderCropAreaModal();
         if (this.cropAreaModal) this.cropAreaModal.classList.remove('hidden');
     }
@@ -2061,19 +2061,15 @@ class SoilSampleManager extends window.BaseSampleManager {
     getSubLotOptions(parcelId) {
         const parcel = this.parcels.find(p => p.id === parcelId);
         if (!parcel) return [];
-        const options = [{ value: 'all', label: '전체 (상위 필지 전체)' }];
-        if (parcel.subLots && parcel.subLots.length > 0) {
-            parcel.subLots.forEach((lot, idx) => {
-                const addr = this._subLotAddress(lot);
-                options.push({ value: addr, label: `하위 ${idx + 1}: ${addr}` });
-            });
-        }
-        return options;
+        return window.SubLotIdentity.buildOptions(parcel.subLots);
     }
 
     closeCropAreaModalFn() {
         if (this.cropAreaModal) this.cropAreaModal.classList.add('hidden');
         this.currentParcelIdForCrop = null;
+        // 취소로 닫아도 지운다 — 남으면 다음 상위 작물 모달의 확정이 하위필지 작물로 저장된다
+        this.currentSubLotParcelId = null;
+        this.currentSubLotIndex = null;
         this.tempCropAreas = [];
     }
 
@@ -2083,7 +2079,9 @@ class SoilSampleManager extends window.BaseSampleManager {
         }
 
         const subLotOptions = this.getSubLotOptions(this.currentParcelIdForCrop || this.currentSubLotParcelId);
-        const hasSubLots = subLotOptions.length > 1;
+        // 하위필지 자신의 작물 모달에는 선택을 두지 않는다 — 그 작물은 이미 그 하위필지 것이다
+        const isSubLotOwnModal = this.currentSubLotParcelId != null;
+        const hasSubLots = !isSubLotOwnModal && subLotOptions.length > 1;
 
         if (!this.cropAreaList) return;
 
@@ -2120,8 +2118,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                             name="sublot-select-${idx}"
                             data-index="${idx}">
                         ${subLotOptions.map(opt => `
-                            <option value="${opt.value}" ${crop.subLotTarget === opt.value ? 'selected' : ''}>
-                                ${opt.label}
+                            <option value="${escapeHTML(opt.value)}" ${crop.subLotTarget === opt.value ? 'selected' : ''}>
+                                ${escapeHTML(opt.label)}
                             </option>
                         `).join('')}
                     </select>
@@ -2307,9 +2305,19 @@ class SoilSampleManager extends window.BaseSampleManager {
             // 이름 없는 자리 작물(작물 없던 지번)이나 비워 둔 첫 작물의 결과는 처음 넣은 작물이 잇는다 (SLS-1-314)
             const vacant = parcel._vacantResultKey
                 || parcel.crops.find(c => !(c.name || '').trim() && c._resultKey)?._resultKey;
-            if (vacant && this._inheritVacantResultKey(validCrops, vacant)) delete parcel._vacantResultKey;
-            parcel.crops = validCrops;
+            // 배정한 작물을 실제로 그 하위필지로 옮긴다 (SLS-1-315) — 목록·엑셀·흙토람은 subLot.crops만 읽는다.
+            // 작물 객체째 옮기므로 결과 행 키(_resultKey)도 따라가고, 저장 때 결과 이동(SLS-1-314)이 새 자리를 셈한다.
+            window.SubLotIdentity.distributeCrops(parcel, validCrops);
+            if (vacant && this._inheritVacantResultKey(parcel.crops, vacant)) delete parcel._vacantResultKey;
+            // 작물 없던 하위 지번의 결과는 그리로 옮겨 온 첫 작물이 잇는다
+            (parcel.subLots || []).forEach(sub => {
+                if (sub && typeof sub === 'object' && sub._resultKey && (sub.crops || []).length > 0) {
+                    this._inheritVacantResultKey(sub.crops, sub._resultKey);
+                    delete sub._resultKey;
+                }
+            });
             this._syncFirstCropInputs(parcel);
+            this.updateSubLotsDisplay(this.currentParcelIdForCrop);
             this.updateCropsAreaDisplay(this.currentParcelIdForCrop);
             this.updateParcelSummary(this.currentParcelIdForCrop);
             this.updateParcelsData();
@@ -2404,7 +2412,9 @@ class SoilSampleManager extends window.BaseSampleManager {
         validParcels.forEach((parcel, index) => {
             const num = baseNumber + index;
             const validCrops = parcel.crops.filter(c => c.name.trim());
-            const useSubNumbers = validCrops.length > 1;
+            // 하위필지가 있는 필지는 작물이 몇 개든 접수 1건이다 — `-1`, `-2`는 하위 지번이 쓴다 (SLS-1-315,
+            // sample-log-electron과 같은 규칙). 하위필지 없는 필지는 종전대로 작물마다 나눈다.
+            const useSubNumbers = validCrops.length > 1 && !window.SubLotIdentity.hasUsableSubLots(parcel);
 
             if (useSubNumbers) {
                 validCrops.forEach((crop, cropIndex) => {
@@ -2537,7 +2547,8 @@ class SoilSampleManager extends window.BaseSampleManager {
          * 그대로 쓰면 단위가 어긋나, 작물 2개짜리 위반 필지가 1개 → 2개로 늘 때
          * (레코드 2건 → 4건) `2 <= 2`가 되어 통과한다 (SLS-1-223 재리뷰 2-2).
          */
-        const recordsOf = (p) => Math.max(1, ((p && p.crops) || []).filter(c => (c.name || '').trim()).length);
+        const recordsOf = (p) => (window.SubLotIdentity.hasUsableSubLots(p) ? 1
+            : Math.max(1, ((p && p.crops) || []).filter(c => (c.name || '').trim()).length));
         // 단건 수정은 작물이 몇 개든 레코드가 하나다 (`_submitSingleEdit`는 분할하지 않는다)
         const offendingRecordCount = isSingleEdit
             ? offendingParcels.length
@@ -2665,8 +2676,14 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         // SLS-1-123 (SAMPL-1-82 백포트): 빈 필지주소/빈 작물명이 필터되면 해당 멤버가
         // removedIds에 포함돼 조용히 삭제된다. 삭제 전 사용자에게 확인.
+        // 사유를 하나로 단정하지 않는다 — 하위필지가 있어 작물별 번호가 1건으로 합쳐질 때도 삭제가 생긴다
+        const mergedBySubLot = validParcels.some(p =>
+            p.crops.filter(c => c.name?.trim()).length > 1 && window.SubLotIdentity.hasUsableSubLots(p));
+        const removeReason = mergedBySubLot
+            ? '하위필지가 있는 필지는 작물별로 번호를 나누지 않고 1건으로 접수합니다. 하위필지 번호도 다시 매겨집니다.'
+            : '빈 필지 주소 또는 빈 작물명이 있으면 해당 항목이 제외됩니다.';
         if (removedIds.length > 0 &&
-            !confirm(`기존 ${oldGroupLogs.length}건 중 ${removedIds.length}건이 삭제됩니다. (빈 필지 주소 또는 빈 작물명이 있으면 해당 항목이 제외됩니다.) 계속하시겠습니까?`)) {
+            !confirm(`기존 ${oldGroupLogs.length}건 중 ${removedIds.length}건이 삭제됩니다. (${removeReason}) 계속하시겠습니까?`)) {
             this.cancelEditMode();
             this.filterAndRenderLogs();
             this.switchView('list');
@@ -2791,7 +2808,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (validParcels.length > 0) {
             const firstParcel = validParcels[0];
             updatedLog.lotAddress = firstParcel.lotAddress;
-            updatedLog.area = firstParcel.crops.reduce((sum, c) => sum + (parseFloat(c.area) || 0), 0).toString();
+            updatedLog.area = window.SoilLogRecord.totalAreaM2(firstParcel.crops).toString();
             updatedLog.cropsDisplay = firstParcel.crops.map(c => c.name).join(', ') || '-';
         }
 
@@ -2908,13 +2925,19 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 등록 결과 모달 표시 (검증 중 상태)
         const resultData = {
             ...newLogs[newLogs.length - 1],
-            parcels: validParcels.map((p, i) => ({
-                lotAddress: p.lotAddress,
-                isMountain: p.isMountain || false,
-                subLots: [...p.subLots],
-                crops: p.crops.map(c => ({ ...c })),
-                bundleNo: bundleNos[i] || 0
-            })),
+            parcels: validParcels.map((p, i) => {
+                // 필지마다 자기 번호 — 하위필지 번호(`5-1`)가 이 레코드에서 나온다 (SLS-1-315)
+                const own = newLogs.find(l => l.parcelIndex === i + 1 && !(Number(l.cropIndex) > 1));
+                return {
+                    receptionNumber: own?.receptionNumber || '',
+                    cropSplitCount: own?.cropSplitCount,
+                    lotAddress: p.lotAddress,
+                    isMountain: p.isMountain || false,
+                    subLots: [...p.subLots],
+                    crops: p.crops.map(c => ({ ...c })),
+                    bundleNo: bundleNos[i] || 0
+                };
+            }),
             bundleLabels: this.bundleLabelsByParcel(newLogs, validParcels.length),
             totalRegistered: parcelCount,
             _newLogIds: newLogs.map(l => l.id)
@@ -3910,9 +3933,16 @@ class SoilSampleManager extends window.BaseSampleManager {
     // 등록 결과 모달
     // ========================================
 
+    /** 등록결과 필지의 레코드(번호·분할 수) — 필지에 자기 번호가 없으면 대표 번호를 쓴다 */
+    _registrationLogOf(parcel, logData) {
+        return parcel.receptionNumber
+            ? { receptionNumber: parcel.receptionNumber, cropSplitCount: parcel.cropSplitCount }
+            : logData;
+    }
+
     showRegistrationResult(logData) {
         this.currentRegistrationData = logData;
-        const formatArea = this.formatArea || window.SampleUtils?.formatArea || ((v) => v);
+        const areaText = this.formatAreaWithUnit || window.SampleUtils?.formatAreaWithUnit || ((v) => v);
 
         const basicRows = [
             { label: '접수번호', value: logData.receptionNumber },
@@ -3942,7 +3972,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                 parcelDiv.className = 'parcel-item';
                 const header = document.createElement('div');
                 header.className = 'parcel-header';
-                header.textContent = `필지 ${idx + 1}`;
+                header.textContent = parcel.receptionNumber
+                    ? `필지 ${idx + 1} · 접수번호 ${parcel.receptionNumber}` : `필지 ${idx + 1}`;
                 const bundleLabel = (logData.bundleLabels || [])[idx];
                 if (bundleLabel) {
                     const badge = document.createElement('span');
@@ -3960,31 +3991,36 @@ class SoilSampleManager extends window.BaseSampleManager {
                 noteDiv.textContent = '기타주소: ' + (parcel.note || '-');
                 parcelDiv.appendChild(noteDiv);
 
-                if (parcel.subLots && parcel.subLots.length > 0) {
-                    const subLotsDiv = document.createElement('div');
-                    subLotsDiv.className = 'text-sm text-gray';
-                    subLotsDiv.textContent = '하위 지번: ' + parcel.subLots.map(s =>
-                        typeof s === 'string' ? s : s.lotAddress
-                    ).join(', ');
-                    parcelDiv.appendChild(subLotsDiv);
-                }
-
-                if (parcel.crops && parcel.crops.length > 0) {
+                const view = window.SoilLogRecord.registrationParcelView(parcel, this._registrationLogOf(parcel, logData));
+                const cropTags = (crops) => {
                     const cropList = document.createElement('div');
                     cropList.className = 'crop-list';
-                    parcel.crops.forEach(crop => {
+                    crops.forEach(crop => {
                         const cropTag = document.createElement('span');
                         cropTag.className = 'crop-tag';
-                        cropTag.textContent = `${crop.name}: ${formatArea(crop.area)}m²`;
+                        cropTag.textContent = `${crop.name}: ${areaText(crop.area, crop.unit)}`;
                         cropList.appendChild(cropTag);
                     });
-                    parcelDiv.appendChild(cropList);
-                } else {
-                    const noCrop = document.createElement('span');
-                    noCrop.className = 'text-gray';
-                    noCrop.textContent = '작물 정보 없음';
-                    parcelDiv.appendChild(noCrop);
-                }
+                    return cropList;
+                };
+                const noCrop = () => {
+                    const none = document.createElement('span');
+                    none.className = 'text-gray';
+                    none.textContent = '작물 정보 없음';
+                    return none;
+                };
+                parcelDiv.appendChild(view.crops.length > 0 ? cropTags(view.crops) : noCrop());
+
+                view.subLots.forEach(sub => {
+                    const subDiv = document.createElement('div');
+                    subDiv.className = 'sublot-result';
+                    const subHead = document.createElement('div');
+                    subHead.className = 'text-sm';
+                    subHead.textContent = `하위필지 ${sub.number} · ${sub.lotAddress || '-'}`;
+                    subDiv.appendChild(subHead);
+                    subDiv.appendChild(sub.crops.length > 0 ? cropTags(sub.crops) : noCrop());
+                    parcelDiv.appendChild(subDiv);
+                });
 
                 parcelsDiv.appendChild(parcelDiv);
             });
@@ -4260,7 +4296,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                                 ...log,
                                 _isFirstRow: false,
                                 _subLotIndex: subLotIndex,
-                                _displayNumber: window.SoilLogRecord.subLotDisplayNumber(log, idx),
+                                _displayNumber: window.SoilLogRecord.subLotNumberAt(log, pIndex, idx),
                                 _lotAddress: lotAddress,
                                 _cropsDisplay: subLotCropsDisplay,
                                 _areaDisplay: subAreaDisplay,
@@ -4453,6 +4489,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         const combinedNote = row.note?.trim() || '-';
 
         tr.dataset.id = row.id;
+        if (this._isAttachedRow(row)) tr.classList.add('attached-row');
 
         this._appendRowLeadingCells(tr, row, isComplete);
         this._appendRowAddressCells(tr, row, zipcode, displayAddress, addressOnly);
@@ -4464,26 +4501,51 @@ class SoilSampleManager extends window.BaseSampleManager {
     /**
      * 접수번호~경영체등록번호까지의 선두 sticky 셀들을 tr에 추가.
      */
+    /**
+     * 하위필지(·옛 다필지) 행은 접수 레코드 하나를 펼친 것이라 id가 접수의 id다 (SLS-1-315).
+     * 그 행에 선택·완료·삭제를 두면 하위 행을 눌러도 접수 전체가 바뀌거나 지워졌다 — 첫 행에만 둔다.
+     */
+    _isAttachedRow(row) {
+        return row._isFirstRow === false;
+    }
+
+    _attachedRowTitle(row) {
+        return `접수 ${row.receptionNumber}에 딸린 행입니다 — 선택·완료·삭제는 접수 ${row.receptionNumber} 행에서 합니다`;
+    }
+
     _appendRowLeadingCells(tr, row, isComplete) {
+        const attached = this._isAttachedRow(row);
         // 체크박스
         const tdCheckbox = document.createElement('td');
         tdCheckbox.className = 'col-checkbox sticky-col';
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.className = 'row-checkbox';
-        checkbox.dataset.id = row.id;
-        tdCheckbox.appendChild(checkbox);
+        if (attached) {
+            const mark = document.createElement('span');
+            mark.className = 'attached-mark';
+            mark.textContent = '↳';
+            mark.title = this._attachedRowTitle(row);
+            tdCheckbox.appendChild(mark);
+        } else {
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'row-checkbox';
+            checkbox.dataset.id = row.id;
+            tdCheckbox.appendChild(checkbox);
+        }
         tr.appendChild(tdCheckbox);
 
         // 완료 버튼
         const tdComplete = document.createElement('td');
         tdComplete.className = 'col-complete sticky-col';
-        const btnComplete = document.createElement('button');
-        btnComplete.className = `btn-complete ${isComplete ? 'completed' : ''}`;
-        btnComplete.dataset.id = row.id;
-        btnComplete.title = isComplete ? '완료 취소' : '완료';
-        btnComplete.textContent = isComplete ? '✔' : '';
-        tdComplete.appendChild(btnComplete);
+        if (attached) {
+            tdComplete.title = this._attachedRowTitle(row);
+        } else {
+            const btnComplete = document.createElement('button');
+            btnComplete.className = `btn-complete ${isComplete ? 'completed' : ''}`;
+            btnComplete.dataset.id = row.id;
+            btnComplete.title = isComplete ? '완료 취소' : '완료';
+            btnComplete.textContent = isComplete ? '✔' : '';
+            tdComplete.appendChild(btnComplete);
+        }
         tr.appendChild(tdComplete);
 
         // 접수번호
@@ -4694,14 +4756,38 @@ class SoilSampleManager extends window.BaseSampleManager {
         btnEdit.className = 'btn-edit';
         btnEdit.dataset.id = row.id;
         btnEdit.textContent = '수정';
-        const btnDelete = document.createElement('button');
-        btnDelete.className = 'btn-delete';
-        btnDelete.dataset.id = row.id;
-        btnDelete.textContent = '삭제';
         actionsDiv.appendChild(btnEdit);
-        actionsDiv.appendChild(btnDelete);
+        if (this._isAttachedRow(row)) {
+            // 하위필지 하나만 빼는 것은 수정 화면에서 한다 — 목록에서 빼면 흙토람 결과 키(자리 순서)가 밀린다
+            btnEdit.title = `접수 ${row.receptionNumber} 전체를 수정합니다 (하위필지는 수정 화면에서 빼거나 고칩니다)`;
+        } else {
+            const btnDelete = document.createElement('button');
+            btnDelete.className = 'btn-delete';
+            btnDelete.dataset.id = row.id;
+            btnDelete.textContent = '삭제';
+            actionsDiv.appendChild(btnDelete);
+        }
         tdAction.appendChild(actionsDiv);
         tr.appendChild(tdAction);
+    }
+
+    /**
+     * 지워질 접수들에 딸린 하위필지 — `하위필지 2개(5-1, 5-2)`, 없으면 '' (SLS-1-315).
+     * 하위필지는 접수 레코드 안에 있어 접수를 지우면 말없이 함께 사라진다. 모든 삭제 확인창이 이것을 적는다.
+     */
+    subLotsGoingWith(logs) {
+        const numbers = (logs || []).filter(Boolean).flatMap(log => (log.parcels || [])
+            .flatMap((p, pi) => (Array.isArray(p?.subLots) ? p.subLots : [])
+                .map((_, si) => window.SoilLogRecord.subLotNumberAt(log, pi, si))));
+        return numbers.length ? `하위필지 ${numbers.length}개(${numbers.join(', ')})` : '';
+    }
+
+    /** 단건 삭제 확인 문구 */
+    deleteConfirmText(log) {
+        const subs = this.subLotsGoingWith([log]);
+        if (!subs) return '정말 삭제하시겠습니까?';
+        return `접수 ${log.receptionNumber}을(를) 삭제합니다.\n${subs}도 함께 삭제됩니다.\n`
+            + '하위필지 하나만 빼려면 [취소] 후 「수정」에서 그 하위필지를 지우세요.';
     }
 
     updatePaginationUI() {
@@ -5014,6 +5100,12 @@ class SoilSampleManager extends window.BaseSampleManager {
             const value = input.value.trim();
             if (value) {
                 const parcel = this.parcels.find(p => p.id === parcelId);
+                // 주소가 작물 배정의 키다 — 중복을 허용하면 하나를 지울 때 배정이 조용히 남은 쪽으로 옮겨 간다
+                const check = window.SubLotIdentity.canAdd(value, parcel.subLots);
+                if (!check.ok) {
+                    this.showToast(check.reason, 'warning');
+                    return;
+                }
                 parcel.subLots.push({ lotAddress: value, crops: [] });
                 this.updateSubLotsDisplay(parcelId);
                 this.updateParcelSummary(parcelId);
@@ -5026,10 +5118,22 @@ class SoilSampleManager extends window.BaseSampleManager {
             const container = target.closest('.sub-lots-container');
             const parcelId = container.id.replace('subLots-', '');
             const parcel = this.parcels.find(p => p.id === parcelId);
+            // 배정이 실제 이동이라 하위필지를 지우면 그 안의 작물도 사라진다 — 상위 필지로 되돌려 놓는다
+            const removed = parcel.subLots[subLotIndex];
+            const rescued = (removed && typeof removed === 'object' && Array.isArray(removed.crops)) ? removed.crops : [];
+            if (rescued.length > 0) parcel.crops = [...parcel.crops, ...rescued];
             parcel.subLots.splice(subLotIndex, 1);
+            const cleaned = window.SubLotIdentity.normalizeParcels(this.parcels);
             this.updateSubLotsDisplay(parcelId);
             this.updateParcelSummary(parcelId);
+            this._syncFirstCropInputs(parcel);
+            this.updateCropsAreaDisplay(parcelId);
             this.updateParcelsData();
+            if (rescued.length > 0) {
+                this.showToast(`하위필지를 지우고 작물 ${rescued.length}건을 상위 필지로 되돌렸습니다.`, 'warning');
+            } else if (cleaned > 0) {
+                this.showToast(`하위필지 삭제로 작물 ${cleaned}건의 배정을 '전체'로 되돌렸습니다.`, 'warning');
+            }
         }
         if (target.classList.contains('btn-add-sublot-crop')) {
             this.openSubLotCropModal(target.dataset.parcelId, parseInt(target.dataset.sublotIndex, 10));
@@ -5134,9 +5238,10 @@ class SoilSampleManager extends window.BaseSampleManager {
     _patchCompletionDom(logId, newStatus) {
         const rows = this.tableBody.querySelectorAll(`tr[data-id="${logId}"]`);
         rows.forEach(row => {
+            // 딸린 행(하위필지)에는 버튼이 없지만 색은 같이 바뀌어야 한다
+            row.classList.toggle('row-completed', newStatus);
             const button = row.querySelector('.btn-complete');
             if (!button) return;
-            row.classList.toggle('row-completed', newStatus);
             button.classList.toggle('completed', newStatus);
             button.textContent = newStatus ? '✔' : '';
             button.title = newStatus ? '완료 취소' : '완료';
@@ -5190,10 +5295,12 @@ class SoilSampleManager extends window.BaseSampleManager {
                 if (groupLogs.length > 1) {
                     const baseNumber = (targetLog.receptionNumber || '').split('-')[0];
                     const numbers = groupLogs.map(l => l.receptionNumber).join(', ');
+                    // 두 갈래 모두 지운다 — 갈래마다 함께 지워질 하위필지를 적는다
+                    const withSubs = (logs) => { const t = this.subLotsGoingWith(logs); return t ? ` — ${t} 포함` : ''; };
                     const choice = confirm(
                         `같은 접수 그룹(${numbers})이 ${groupLogs.length}건 있습니다.\n` +
-                        `[확인] 그룹 전체 삭제 (삭제 후 ${baseNumber}번으로 재입력 가능)\n` +
-                        `[취소] 이 항목만 삭제`
+                        `[확인] 그룹 전체 삭제 (삭제 후 ${baseNumber}번으로 재입력 가능)${withSubs(groupLogs)}\n` +
+                        `[취소] 이 항목만 삭제${withSubs([targetLog])}`
                     );
 
                     if (choice) {
@@ -5205,7 +5312,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 }
             }
 
-            if (confirm('정말 삭제하시겠습니까?')) {
+            if (confirm(targetLog ? this.deleteConfirmText(targetLog) : '정말 삭제하시겠습니까?')) {
                 this.deleteSample(id, targetLog?.receptionNumber);
             }
         }
@@ -5477,7 +5584,10 @@ class SoilSampleManager extends window.BaseSampleManager {
             btnBulkDelete.addEventListener('click', () => {
                 const selectedIds = this.getSelectedIds();
                 if (selectedIds.length === 0) { alert('삭제할 항목을 선택해주세요.'); return; }
-                if (!confirm(`선택한 ${selectedIds.length}건을 삭제하시겠습니까?\n삭제 후 복구할 수 없습니다.`)) return;
+                const bulkSubs = this.subLotsGoingWith(this.sampleLogs.filter(log => selectedIds.includes(String(log.id))));
+                if (!confirm(`선택한 ${selectedIds.length}건을 삭제하시겠습니까?\n`
+                    + (bulkSubs ? `${bulkSubs}도 함께 삭제됩니다.\n` : '')
+                    + '삭제 후 복구할 수 없습니다.')) return;
                 const removedBundles = this.sampleLogs
                     .filter(log => selectedIds.includes(String(log.id)))
                     .map(log => window.SampleBundle.bundleIdOf(log));
@@ -5906,10 +6016,10 @@ class SoilSampleManager extends window.BaseSampleManager {
             const addressParts = parseAddressParts(log.addressRoad || log.address || '');
             const fullAddress = [log.addressRoad, log.addressDetail].filter(Boolean).join(' ') || '-';
             if (log.parcels && log.parcels.length > 0) {
-                log.parcels.forEach((parcel) => {
+                log.parcels.forEach((parcel, pIdx) => {
                     const cropsDisplay = parcel.crops && parcel.crops.length > 0
                         ? parcel.crops.map(c => c.name).join(', ') : '-';
-                    const totalArea = parcel.crops ? parcel.crops.reduce((sum, c) => sum + (parseFloat(c.area) || 0), 0) : 0;
+                    const totalArea = window.SoilLogRecord.totalAreaM2(parcel.crops);
                     const excelLotAddress = parcel.lotAddress ? (parcel.isMountain ? `${parcel.lotAddress} (산)` : parcel.lotAddress) : '-';
                     excelData.push({
                         '접수번호': log.receptionNumber, '접수일자': log.date, '구분': log.subCategory || '-',
@@ -5928,9 +6038,9 @@ class SoilSampleManager extends window.BaseSampleManager {
                             const subLotAddress = typeof subLot === 'string' ? subLot : subLot.lotAddress;
                             const subLotCrops = typeof subLot === 'string' ? [] : (subLot.crops || []);
                             const subLotCropsDisplay = subLotCrops.length > 0 ? subLotCrops.map(c => c.name).join(', ') : '-';
-                            const subLotTotalArea = subLotCrops.length > 0 ? subLotCrops.reduce((sum, c) => sum + (parseFloat(c.area) || 0), 0) : 0;
+                            const subLotTotalArea = window.SoilLogRecord.totalAreaM2(subLotCrops);
                             excelData.push({
-                                '접수번호': window.SoilLogRecord.subLotDisplayNumber(log, sIdx), '접수일자': log.date,
+                                '접수번호': window.SoilLogRecord.subLotNumberAt(log, pIdx, sIdx), '접수일자': log.date,
                                 '구분': log.subCategory || '-', '경지구분1차': log.landClass1 || LAND_CLASS1_DEFAULT,
                                 '목적(용도)': parcel.purpose || log.purpose || '-',
                                 '성명': log.name, '전화번호': log.phoneNumber, '시도': addressParts.sido || '-',
@@ -6025,7 +6135,7 @@ class SoilSampleManager extends window.BaseSampleManager {
 
     exportRegistrationResult() {
         if (!this.currentRegistrationData) return;
-        const formatArea = this.formatArea || window.SampleUtils?.formatArea || ((v) => v);
+        const areaText = this.formatAreaWithUnit || window.SampleUtils?.formatAreaWithUnit || ((v) => v);
         const excelData = [];
         excelData.push({ '항목': '접수번호', '내용': this.currentRegistrationData.receptionNumber });
         excelData.push({ '항목': '접수일자', '내용': this.currentRegistrationData.date });
@@ -6042,18 +6152,25 @@ class SoilSampleManager extends window.BaseSampleManager {
             excelData.push({ '항목': '=== 필지 정보 ===', '내용': '' });
             const bundleLabels = this.currentRegistrationData.bundleLabels || [];
             this.currentRegistrationData.parcels.forEach((parcel, idx) => {
-                excelData.push({ '항목': `필지 ${idx + 1}`, '내용': parcel.lotAddress });
+                const view = window.SoilLogRecord.registrationParcelView(
+                    parcel, this._registrationLogOf(parcel, this.currentRegistrationData));
+                const cropsText = (crops) => crops.map(c => `${c.name} (${areaText(c.area, c.unit)})`).join(', ');
+                excelData.push({
+                    '항목': parcel.receptionNumber ? `필지 ${idx + 1} (${parcel.receptionNumber})` : `필지 ${idx + 1}`,
+                    '내용': parcel.lotAddress
+                });
                 if (bundleLabels[idx]) {
                     excelData.push({ '항목': '  묶음', '내용': `묶음 ${parcel.bundleNo || ''} (${bundleLabels[idx]}) — 검정결과 함께` });
                 }
-                if (parcel.subLots && parcel.subLots.length > 0) {
-                    excelData.push({ '항목': '  하위 필지', '내용': parcel.subLots.map(s => typeof s === 'string' ? s : s.lotAddress).join(', ') });
-                }
-                if (parcel.crops && parcel.crops.length > 0) {
-                    parcel.crops.forEach(crop => {
-                        excelData.push({ '항목': '  작물', '내용': `${crop.name} (${formatArea(crop.area)}m²)` });
+                view.crops.forEach(crop => {
+                    excelData.push({ '항목': '  작물', '내용': `${crop.name} (${areaText(crop.area, crop.unit)})` });
+                });
+                view.subLots.forEach(sub => {
+                    excelData.push({
+                        '항목': `  하위필지 ${sub.number}`,
+                        '내용': [sub.lotAddress || '-', cropsText(sub.crops) || '작물 정보 없음'].join(' — ')
                     });
-                }
+                });
             });
         }
 

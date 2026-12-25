@@ -1267,3 +1267,16 @@ select#landClass1Tab.landclass1-tab.has-filter {
 }
 [data-theme="dark"] .parcel-bundle-select,
 [data-theme="dark"] .bundle-badge { color: var(--soil-primary); }
+
+/* 하위필지 행 (SLS-1-315): 선택·완료·삭제는 접수 첫 행에서만 한다 */
+.data-table tbody tr.attached-row .attached-mark {
+    color: #9ca3af;
+    cursor: help;
+}
+
+/* 등록결과 모달의 하위필지 */
+.parcel-item .sublot-result {
+    margin: 0.35rem 0 0 0.75rem;
+    padding-left: 0.5rem;
+    border-left: 2px solid #e5e7eb;
+}

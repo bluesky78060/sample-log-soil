@@ -161,17 +161,18 @@ test.describe('하위 지번 번호가 화면마다 같은가 (SLS-1-265)', () =
     //    만드는 배선(`cropSplitCount`를 넘기는 곳)이 빠져도 통과한다 — 실제로
     //    변이 시험에서 그 인자를 지웠더니 전부 통과했다.
     //    여기서는 **레코드를 만드는 실제 경로**를 태운다.
-    test('등록 경로가 cropSplitCount를 실제로 남긴다', async ({ page }) => {
+    // SLS-1-315: 하위 지번이 있으면 작물이 몇 개든 레코드 1건 — cropSplitCount는 하위 지번 없는 분할에만 남는다
+    test('등록 경로: 하위 지번이 있으면 1건, 없으면 작물마다 나뉘고 cropSplitCount를 남긴다', async ({ page }) => {
         await seed(page, '/soil/', 'soilManager', []);
 
-        const built = await page.evaluate(() => {
+        const run = (withSubLots) => page.evaluate((withSub) => {
             const parcel = {
                 lotAddress: '내성리 100', isMountain: false,
                 crops: [{ name: '벼', area: '500' }, { name: '콩', area: '700' }],
-                subLots: [
+                subLots: withSub ? [
                     { lotAddress: '내성리 101', crops: [{ name: '보리', area: '100' }] },
                     { lotAddress: '내성리 102', crops: [{ name: '밀', area: '200' }] },
-                ],
+                ] : [],
                 category: '논', purpose: '일반', note: '',
             };
             const logs = window.soilManager._buildLogsForParcels([parcel], {
@@ -191,14 +192,15 @@ test.describe('하위 지번 번호가 화면마다 같은가 (SLS-1-265)', () =
                 splitCounts: logs.map((l) => l.cropSplitCount),
                 keptSubLots: logs.flatMap((l) => (l.parcels[0].subLots || []).map((s) => s.lotAddress)),
             };
-        });
+        }, withSubLots);
 
-        expect(built.splitCounts, '등록 경로가 cropSplitCount를 안 넘겼다 — '
-            + '하위 지번이 형제 레코드 번호와 겹친다').toEqual([2, 2]);
-        expect(built.keptSubLots, '등록 경로에서 하위 지번이 사라졌다')
-            .toEqual(['내성리 101', '내성리 102']);
-        expect([...built.numbers].sort(), '등록 경로가 만든 번호가 겹치거나 빠졌다')
-            .toEqual(['503', '503-1', '503-2', '503-3']);
+        const withSub = await run(true);
+        expect(withSub.keptSubLots, '등록 경로에서 하위 지번이 사라졌다').toEqual(['내성리 101', '내성리 102']);
+        expect(withSub.numbers, '하위 지번이 있는데 작물마다 나뉘었다').toEqual(['503', '503-1', '503-2']);
+
+        const split = await run(false);
+        expect(split.splitCounts, '등록 경로가 cropSplitCount를 안 넘겼다').toEqual([2, 2]);
+        expect(split.numbers).toEqual(['503', '503-1']);
     });
     // codex 코드 리뷰가 CRITICAL로 지적한 것: offset을 필지 루프 **안**에서 조건 없이
     // 더하면 레코드에 필지가 여럿일 때 필지마다 반복 적용돼 번호가 계속 밀린다.
@@ -223,17 +225,19 @@ test.describe('하위 지번 번호가 화면마다 같은가 (SLS-1-265)', () =
                 },
             ],
         }];
+        await seed(page, '/soil/', 'soilManager', twoParcels);
+        const list = (await listRows(page)).map((r) => r.number);
         await seed(page, '/heuktoram/', 'heuktoramManager', twoParcels);
         await page.waitForFunction(() => (window.heuktoramManager?.flatRows || []).length > 0);
         const nums = (await heuktoramRows(page)).map((r) => r.number);
 
-        const dup = nums.filter((n, i) => nums.indexOf(n) !== i);
-        expect(dup, `번호가 겹쳤다: ${nums.join(', ')}`).toEqual([]);
-
+        // 상위 작물은 접수번호, 하위 지번은 레코드 안의 모든 필지에 걸친 순번 (SLS-1-315 — 목록과 같은 함수)
         // `700-1`이 비는 것은 **맞다** — cropSplitCount가 2라 형제 레코드가 그 번호를 쓴다.
-        // 보정이 필지마다 반복되면 뒤 필지가 한 칸 더 밀려 `700-5`가 나온다.
-        expect(nums, '보정이 필지마다 반복돼 번호가 밀렸다')
-            .toEqual(['700', '700-2', '700-3', '700-4']);
+        // 보정이 필지마다 반복되면 뒤 필지가 한 칸 더 밀린다.
+        expect(nums, '보정이 필지마다 반복돼 번호가 밀렸다').toEqual(['700', '700-2', '700', '700-3']);
+        const subNums = nums.filter((n) => n.includes('-'));
+        expect(new Set(subNums).size, `하위 지번 번호가 겹쳤다: ${subNums.join(', ')}`).toBe(subNums.length);
+        expect([...new Set(nums)].sort(), '흙토람과 목록의 번호가 다르다').toEqual([...new Set(list)].sort());
     });
 
     test('접수대장 내보내기도 같은 번호를 쓴다', async ({ page }) => {

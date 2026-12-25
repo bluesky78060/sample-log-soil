@@ -5418,15 +5418,14 @@ class SoilSampleManager extends window.BaseSampleManager {
                     const numbers = groupLogs.map(l => l.receptionNumber).join(', ');
                     // 두 갈래 모두 지운다 — 갈래마다 함께 지워질 하위필지를 적는다
                     const withSubs = (logs) => { const t = this.subLotsGoingWith(logs); return t ? ` — ${t} 포함` : ''; };
-                    const choice = confirm(
+                    // [취소] 가 곧 삭제면 창을 닫거나 Esc 로 멈출 수 없다 — 묶음처럼 한 번 더 묻는다
+                    if (confirm(
                         `같은 접수 그룹(${numbers})이 ${groupLogs.length}건 있습니다.\n` +
                         `[확인] 그룹 전체 삭제 (삭제 후 ${baseNumber}번으로 재입력 가능)${withSubs(groupLogs)}\n` +
-                        `[취소] 이 항목만 삭제${withSubs([targetLog])}`
-                    );
-
-                    if (choice) {
+                        '[취소] 다음 화면에서 이 항목만 삭제할지 고릅니다'
+                    )) {
                         this.deleteGroup(targetLog.groupId, baseNumber);
-                    } else {
+                    } else if (confirm(`${targetLog.receptionNumber}번만 삭제하시겠습니까?${withSubs([targetLog])}`)) {
                         this.deleteSample(id, targetLog.receptionNumber);
                     }
                     return;

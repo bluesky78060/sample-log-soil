@@ -1,6 +1,7 @@
 // @ts-check
 // SLS-1-315 리뷰 3R: 작물 창을 열고 그대로 확인만 해도 작물의 단위가 바뀌거나 작물이 사라지면 안 된다.
 //   2) 상위 작물 없이 하위필지에 「마늘 10평」 → 상위 작물 창 확인 → 10㎡ 로 저장됐다(필터 뒤 인덱스로 단위를 읽음)
+//   3) 하위필지 「마늘 30, 무(면적 없음)」 → 상위 작물 창 확인 → 무가 지워졌다(면적 없는 작물을 필터가 뺌)
 // ⚠️ docs/ 빌드 산출물 대상 — `npm run build` 먼저. 합성 자료만 쓴다.
 const { test, expect } = require('@playwright/test');
 
@@ -54,5 +55,31 @@ test.describe('작물 창을 그대로 확인해도 작물이 바뀌지 않는�
         await page.click('#confirmCropAreaBtn');
         await save(page);
         expect(await storedCrops(page)).toEqual({ own: [], sub: [['마늘:10:pyeong']] });
+    });
+
+    test('면적이 빈 하위필지 작물이 상위 작물 창 확인으로 지워지지 않는다', async ({ page }) => {
+        await openEdit(page, rec('q', [{ name: '고추', area: '100', unit: 'm2' }],
+            [{ lotAddress: '내성리 6', crops: [{ name: '마늘', area: '30', unit: 'm2' }, { name: '무', area: '', unit: 'm2' }] }]));
+        await page.locator('.btn-add-crop-compact').first().click();
+        await page.click('#confirmCropAreaBtn');
+        await save(page);
+        expect(await storedCrops(page)).toEqual({ own: ['고추:100:m2'], sub: [['마늘:30:m2', '무::m2']] });
+    });
+
+    test('면적 0 인 상위 작물도 창 확인으로 지워지지 않는다', async ({ page }) => {
+        await openEdit(page, rec('r', [{ name: '고추', area: 0, unit: 'm2' }, { name: '배추', area: '20', unit: 'pyeong' }], []));
+        await page.locator('.btn-add-crop-compact').first().click();
+        await page.click('#confirmCropAreaBtn');
+        await save(page);
+        expect((await storedCrops(page)).own).toEqual(['고추:0:m2', '배추:20:pyeong']);
+    });
+
+    test('하위필지 작물 창도 면적 빈 작물을 지우지 않고 뒤 작물의 단위를 그대로 둔다', async ({ page }) => {
+        await openEdit(page, rec('s', [{ name: '고추', area: '100', unit: 'm2' }],
+            [{ lotAddress: '내성리 6', crops: [{ name: '마늘', area: '', unit: 'm2' }, { name: '무', area: '10', unit: 'pyeong' }] }]));
+        await page.locator('.btn-add-sublot-crop').first().click();
+        await page.click('#confirmCropAreaBtn');
+        await save(page);
+        expect((await storedCrops(page)).sub).toEqual([['마늘::m2', '무:10:pyeong']]);
     });
 });

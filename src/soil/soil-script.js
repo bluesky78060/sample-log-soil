@@ -2387,11 +2387,13 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     confirmCropArea() {
-        // 단위는 창의 줄 번호로 읽는다 — 거른 뒤의 번호로 읽으면 앞의 빈 줄 단위가 뒤 작물에 붙는다
+        // 단위는 창의 줄 번호로 읽는다 — 거른 뒤의 번호로 읽으면 앞의 빈 줄 단위가 뒤 작물에 붙는다.
+        // 이름 없는 줄만 거른다 — 면적이 비거나 0 인 작물을 거르면 distributeCrops 가 목록을 다시 써
+        // 그 작물(하위필지 작물 포함)이 창 확인만으로 지워진다. 대장 가져오기는 둘째 작물부터 면적이 비어 있다
         const validCrops = this.tempCropAreas.map((crop, idx) => {
             const unitToggle = document.getElementById(`area-unit-modal-${idx}`);
             return { ...crop, unit: unitToggle ? unitToggle.dataset.unit : (crop.unit || 'm2') };
-        }).filter(c => (c.name || '').trim() && c.area);
+        }).filter(c => (c.name || '').trim());
 
         if (this.currentSubLotParcelId && this.currentSubLotIndex !== null) {
             const parcel = this.parcels.find(p => p.id === this.currentSubLotParcelId);

@@ -110,6 +110,19 @@ test.describe('A1 — 옛 꼬리표 배정은 로드 때 하위필지로 옮긴�
         expect((await stored(page))[0]).toMatchObject({ own: ['깨'], tags: ['내성리 5-1'], sub: [] });
     });
 
+    test('꼬리표 작물이 첫 작물이라 남은 작물의 행 키가 밀려도 결과가 제 작물을 따라간다', async ({ page }) => {
+        // 깨(c0)가 하위필지로 가면 마늘·고추가 c1·c2 → c0·c1 로 당겨진다
+        const first = rec('y', '8', [
+            { name: '깨', area: '30', unit: 'm2', subLotTarget: '내성리 5-1' },
+            { name: '마늘', area: '50', unit: 'm2' },
+            { name: '고추', area: '100', unit: 'm2' }
+        ], [{ lotAddress: '내성리 5-1', crops: [] }]);
+        await openSoil(page, [first], { y_0_c0: { pH: '7.1' }, y_0_c1: { pH: '5.0' }, y_0_c2: { pH: '6.1' } });
+        await migrated(page, 'y');
+        expect((await stored(page))[0]).toMatchObject({ own: ['마늘', '고추'], sub: ['깨'] });
+        expect(await heuktoramPh(page)).toEqual([['8', '마늘', '5.0'], ['8', '고추', '6.1'], ['8-1', '내성리 5-1:깨', '7.1']]);
+    });
+
     test('옮기면 잃는 결과가 있으면 로드 때 옮기지 않고, 전화번호만 고쳐 저장할 때 확인을 받고 옮긴다', async ({ page }) => {
         // 빈 하위필지 행에도 결과가 있다 — 깨가 들어가면 그 행이 없어진다
         await openSoil(page, [legacy()], { x_0_c0: { pH: '6.1' }, x_0_c1: { pH: '7.1' }, x_0_s0_c0: { pH: '5.5' } });

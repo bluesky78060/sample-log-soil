@@ -1309,6 +1309,8 @@ class SoilSampleManager extends window.BaseSampleManager {
             sampleBundleId: src.sampleBundleId || '',
             parcelIndex: src.parcelIndex || 1,
             totalParcels: src.totalParcels || 1,
+            // 작물 분할(같은 지번의 하위번호 행) — 하위필지 번호를 이만큼 민다 (SLS-1-265)
+            ...(src.cropSplitCount > 1 ? { cropIndex: src.cropIndex, cropSplitCount: src.cropSplitCount } : {}),
             createdAt: nowISO,
             updatedAt: nowISO,
             isComplete: false,
@@ -1316,7 +1318,11 @@ class SoilSampleManager extends window.BaseSampleManager {
                 id: crypto.randomUUID(),
                 lotAddress,
                 isMountain,
-                subLots: [],
+                // 대장의 하위번호 행을 가져오기가 묶어 넘긴다 (SLS-1-317)
+                subLots: (Array.isArray(src.subLots) ? src.subLots : []).map(lot => ({
+                    lotAddress: String(lot.lotAddress || ''),
+                    crops: window.SoilLogRecord.cropsFromImport(lot.cropsDisplay, lot.area)
+                })),
                 crops,
                 category: src.subCategory || '',
                 purpose: src.purpose || '',

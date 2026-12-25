@@ -245,7 +245,7 @@ describe('computePreview — 오류 행과 집계', () => {
             mapping: MAP, dupPolicy: 'overwrite',
             logs: [{ receptionNumber: '5' }],
         })
-        expect(r.stats).toEqual({ total: 3, new: 1, dup: 1, err: 1 })
+        expect(r.stats).toEqual({ total: 3, new: 1, dup: 1, err: 1, sub: 0 })
         expect(r.willImport).toBe(2)
     })
 

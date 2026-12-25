@@ -215,6 +215,15 @@
      * @returns {Promise<{ok:boolean, conflict?:boolean, error?:any}>}
      */
     async function commit(year, store, expected, patch) {
+        // 창마다 localStorage 사본이 따로라 읽기·비교·쓰기가 창 사이에선 원자적이지 않다 — 같은 출처 창끼리 잠근다.
+        // 잠금 API 가 없으면(옛 브라우저) 예전처럼 잠그지 않는다
+        const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+        return locks?.request
+            ? locks.request(`soilResultCommit_${year}`, () => commitNow(year, store, expected, patch))
+            : commitNow(year, store, expected, patch);
+    }
+
+    async function commitNow(year, store, expected, patch) {
         if (store === 'idb') {
             try {
                 await window.AnalysisDB.applyPatch(TYPE, year, expected, patch);
@@ -230,6 +239,15 @@
         try { localStorage.setItem(lsKey(year), JSON.stringify(applyTo(cur, patch))); }
         catch (error) { return { ok: false, error }; }
         return { ok: true };
+    }
+
+    /**
+     * IDB 에서 읽은 값(expected)과 LS 사본이 다른 결과 행 키. 예전 저장은 LS 를 먼저 쓰고 IDB 실패를 넘겼다 —
+     * 어느 쪽이 새 값인지 알 수 없으니 옮기기 전에 묻는다.
+     */
+    function mirrorDiff(year, expected) {
+        const ls = readLs(year);
+        return Object.keys(expected).filter(k => k !== LAYOUT_KEY && stableJson(ls[k]) !== stableJson(expected[k]));
     }
 
     /** commit을 되돌리는 변경 — 그사이 아무도 안 고쳤을 때만 (commit의 expected·patch를 뒤집는다) */
@@ -281,6 +299,6 @@
     window.SoilResultRemap = {
         LAYOUT_KEY, inverse, splitLayout, movesBetween, moveKey, beginMove, endMove, moveInProgress,
         bareKey, mainKey, subKey, rowsOf, rowKeySet, hasData, stableJson, plan, stripTags,
-        tagCrops, tagSubLots, readResults, commit, applyTo
+        tagCrops, tagSubLots, readResults, commit, applyTo, mirrorDiff
     };
 })();

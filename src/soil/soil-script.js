@@ -2572,6 +2572,12 @@ class SoilSampleManager extends window.BaseSampleManager {
                 + '그대로 저장하면 이 접수의 검정결과가 다른 작물에 붙거나 빈칸이 될 수 있습니다.\n'
                 + '저장할까요? (취소하면 접수와 검정결과 모두 그대로입니다)') ? none : false;
         }
+        const diverged = store === 'idb' ? RR.mirrorDiff(year, plan.expected) : [];
+        if (diverged.length > 0 && !confirm(`옮길 검정결과 중 ${diverged.length}행은 이 PC의 기본 저장소와 백업 사본의 값이 달라 어느 쪽이 최신인지 알 수 없습니다.\n`
+            + '저장하면 흙토람 화면에 보이는 값(기본 저장소)으로 옮기고 백업 사본의 값은 지워집니다.\n'
+            + '저장할까요? (취소하면 접수와 검정결과 모두 그대로입니다)')) {
+            return false;
+        }
         const lostAll = [...plan.lost, ...plan.stale];
         if (lostAll.length > 0) {
             const list = lostAll.slice(0, 5).map(x => `  - ${x.label}`).join('\n');
@@ -2649,7 +2655,8 @@ class SoilSampleManager extends window.BaseSampleManager {
             return;
         }
         const year = this.selectedYear;
-        const stillValid = () => this.selectedYear === year && this.editingGroupId === groupId;
+        const session = this._editSession;
+        const stillValid = () => this.selectedYear === year && this.editingGroupId === groupId && this._editSession === session;
         const moved = await this._moveResultsFor(oldGroupLogs, builtLogs, stillValid);
         if (!moved) {
             if (!stillValid()) this.showToast('저장하는 사이 연도나 수정 대상이 바뀌어 저장하지 않았습니다.', 'warning');
@@ -2774,8 +2781,9 @@ class SoilSampleManager extends window.BaseSampleManager {
         const builtLog = JSON.parse(JSON.stringify(updatedLog));
         const year = this.selectedYear;
         const editingId = this.editingLogId;
+        const session = this._editSession;
         const stillValid = () => this.selectedYear === year && this.editingLogId === editingId
-            && this.sampleLogs.some(l => l.id === existingLog.id);
+            && this._editSession === session && this.sampleLogs.some(l => l.id === existingLog.id);
         const moved = await this._moveResultsFor([existingLog], [builtLog], stillValid);
         if (!moved) {
             if (!stillValid()) this.showToast('저장하는 사이 연도나 수정 대상이 바뀌어 저장하지 않았습니다.', 'warning');
@@ -2922,6 +2930,7 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     cancelEditMode() {
+        this._editSession = (this._editSession || 0) + 1; // 기다리던 수정 저장을 무효로 — 같은 접수를 다시 열어도 이어지지 않는다
         this.editingLogId = null;
         this.editingGroupId = null;
         this.editingGroupLogs = null;
@@ -2985,6 +2994,7 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     populateFormForEdit(log) {
+        this._editSession = (this._editSession || 0) + 1;
         this.editingLogId = log.id;
         this._clearGroupEditState();
 
@@ -3105,6 +3115,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         const firstLog = groupLogs[0];
 
         // 그룹 수정 모드 플래그
+        this._editSession = (this._editSession || 0) + 1;
         this.editingLogId = null;
         this.editingGroupId = firstLog.groupId;
         this.editingGroupLogs = groupLogs;

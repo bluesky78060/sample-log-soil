@@ -727,4 +727,127 @@ test.describe('작물·필지·하위 지번을 지워도 검정결과는 제 �
         });
         expect(released).toBe(true);
     });
+
+    test('IndexedDB 없이 LS 로 저장하는 흙토람 창 둘이 같은 때 저장해도, 앞 창의 입력을 덮지 않는다', async ({ page, context }) => {
+        await openSoil(page, [rec('x', '7', ['고추']), rec('y', '8', ['배추'])], {});
+        const noIdb = () => Object.defineProperty(window, 'indexedDB', { get: () => undefined, configurable: true });
+        const [a, b] = [await context.newPage(), await context.newPage()];
+        for (const hk of [a, b]) {
+            await hk.addInitScript(noIdb);
+            await hk.goto('/heuktoram/');
+            await heuktoramPh(hk, false);
+            expect(await hk.evaluate(() => !!(/** @type {any} */ (window).AnalysisDB?.isReady?.()))).toBe(false);
+        }
+        // B 는 결과를 읽은 뒤 쓰기 전까지 0.6초 멈춘다 — 다른 프로세스 창의 쓰기가 아직 안 닿은 사본을 읽은 때와 같다
+        await b.evaluate((y) => {
+            const w = /** @type {any} */ (window);
+            const real = Storage.prototype.getItem;
+            Storage.prototype.getItem = function (k) {
+                const v = real.call(this, k);
+                if (k === `soilTestResults_${y}` && w.__stall) {
+                    w.__stall = false;
+                    const until = Date.now() + 600;
+                    while (Date.now() < until) { /* 멈춤 */ }
+                }
+                return v;
+            };
+            setTimeout(() => {
+                const m = w.heuktoramManager;
+                m.testResults.x_0_c0 = { ...(m.testResults.x_0_c0 || {}), ec: '0.7' };
+                m.testResults.y_0_c0 = { ...(m.testResults.y_0_c0 || {}), ec: '0.8' };
+                w.__stall = true;
+                m.saveTestResults();
+            }, 50);
+        }, YEAR);
+        await a.waitForTimeout(250);
+        await a.evaluate(() => {
+            const m = /** @type {any} */ (window).heuktoramManager;
+            m.testResults.x_0_c0 = { ...(m.testResults.x_0_c0 || {}), pH: '6.4' };
+            m.saveTestResults();
+        });
+        await expect.poll(() => page.evaluate((y) => {
+            const r = JSON.parse(localStorage.getItem(`soilTestResults_${y}`) || '{}');
+            return [r.x_0_c0, r.y_0_c0];
+        }, YEAR), { timeout: 8000 }).toEqual([{ ec: '0.7', pH: '6.4' }, { ec: '0.8' }]); // 같은 행 다른 칸 · 다른 행
+    });
+
+    test('저장이 기다리는 사이 수정을 취소하고 같은 접수를 다시 열면, 취소한 수정은 저장되지 않고 새 수정 화면도 닫히지 않는다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        await deleteFirstCrop(page);
+        await delayReads(page, 800);
+        await page.click('#navSubmitBtn');
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
+        await page.click('.nav-btn[data-view="list"]');
+        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
+        await page.waitForTimeout(1500);
+        const state = await page.evaluate((y) => ({
+            crops: JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]').map((l) => l.cropsDisplay),
+            editing: /** @type {any} */ (window).soilManager.editingLogId || /** @type {any} */ (window).soilManager.editingGroupId || null
+        }), YEAR);
+        expect(state.crops).toEqual(['고추, 배추']);
+        expect(state.editing).not.toBeNull();
+        expect(await heuktoramPh(page)).toEqual({ 고추: '', 배추: '6.2' });
+    });
+
+    test('그룹 수정도: 저장이 기다리는 사이 취소하고 다시 열면 취소한 수정은 저장되지 않는다', async ({ page }) => {
+        const logs = [['a', '고추', '5'], ['b', '배추', '5-1']].map(([id, crop, rn], i) =>
+            rec(id, rn, [crop], { groupId: 'G-314', cropIndex: i + 1, cropSplitCount: 2 }));
+        await openSoil(page, logs, { b_0_c0: { pH: '6.2' } });
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await page.locator('.btn-add-crop-compact').first().click();
+        await page.locator('.btn-remove-row[data-index="0"]').click();
+        await page.click('#confirmCropAreaBtn');
+        await delayReads(page, 800);
+        await page.click('#navSubmitBtn');
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
+        await page.click('.nav-btn[data-view="list"]');
+        await page.locator('#logTableBody tr[data-id="a"] .btn-edit').first().click();
+        await page.waitForTimeout(1500);
+        const state = await page.evaluate((y) => ({
+            ids: JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]').map((l) => l.id).sort(),
+            group: /** @type {any} */ (window).soilManager.editingGroupId
+        }), YEAR);
+        expect(state).toEqual({ ids: ['a', 'b'], group: 'G-314' });
+    });
+
+    test('IndexedDB 와 LS 사본의 값이 어긋난 행은 옮기기 전에 묻고, 취소하면 둘 다 그대로다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } }, 'dismiss');
+        // IDB 저장만 실패했던 예전 저장처럼 LS 에만 새 값이 있다
+        await page.evaluate(async (y) => {
+            const w = /** @type {any} */ (window);
+            await w.AnalysisDB.init();
+            if ((await w.AnalysisDB.getMap('soil', y)).x_0_c1?.pH !== '6.2') throw new Error('IDB 에 옮겨지지 않았다 — 전제가 틀렸다');
+            localStorage.setItem(`soilTestResults_${y}`, JSON.stringify({ x_0_c1: { pH: '7.0' } }));
+        }, YEAR);
+        await deleteFirstCrop(page);
+        await page.click('#navSubmitBtn');
+        await expect.poll(() => /** @type {any} */ (page).dialogs.length).toBe(1);
+        expect(/** @type {any} */ (page).dialogs[0]).toContain('어느 쪽이 최신인지');
+        await page.waitForTimeout(500);
+        const state = await page.evaluate(async (y) => ({
+            crops: JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]').map((l) => l.cropsDisplay),
+            ls: JSON.parse(localStorage.getItem(`soilTestResults_${y}`) || '{}'),
+            idb: await /** @type {any} */ (window).AnalysisDB.getMap('soil', y)
+        }), YEAR);
+        expect(state).toEqual({ crops: ['고추, 배추'], ls: { x_0_c1: { pH: '7.0' } }, idb: { x_0_c1: { pH: '6.2' } } });
+    });
+
+    test('어긋난 행을 묻는 창에서 저장을 고르면 흙토람에 보이던 IndexedDB 값으로 옮기고 두 저장소가 같아진다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        await page.evaluate(async (y) => {
+            await /** @type {any} */ (window).AnalysisDB.init();
+            localStorage.setItem(`soilTestResults_${y}`, JSON.stringify({ x_0_c1: { pH: '7.0' } }));
+        }, YEAR);
+        await deleteFirstCrop(page);
+        await save(page);
+        expect(/** @type {any} */ (page).dialogs.length).toBe(1);
+        const state = await page.evaluate(async (y) => {
+            const strip = (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== '__layout__'));
+            return {
+                ls: strip(JSON.parse(localStorage.getItem(`soilTestResults_${y}`) || '{}')),
+                idb: strip(await /** @type {any} */ (window).AnalysisDB.getMap('soil', y))
+            };
+        }, YEAR);
+        expect(state).toEqual({ ls: { x_0_c0: { pH: '6.2' } }, idb: { x_0_c0: { pH: '6.2' } } });
+    });
 });

@@ -698,8 +698,15 @@ class HeuktoramManager {
         let applied = 0;
         for (const k of direct) {
             const nk = moves ? (k in moves ? moves[k] : k) : null;
-            if (!nk || !rows.has(nk) || R.stableJson(this._synced?.[nk]) !== R.stableJson(expected[k])) continue;
+            if (!nk || !rows.has(nk)) continue;
             const fields = directFields(k);
+            // 다른 창이 같은 칸을 고쳤으면 버린다 — 같은 행의 다른 칸만 바뀌었으면 그 위에 얹는다
+            const now = this._synced?.[nk];
+            const rowDeleted = expected[k] !== undefined && now === undefined;
+            const untouched = fields === null
+                ? R.stableJson(now) === R.stableJson(expected[k])
+                : !rowDeleted && fields.every(([f]) => R.stableJson(now?.[f]) === R.stableJson(expected[k]?.[f]));
+            if (!untouched) continue;
             if (fields === null) {
                 delete this.testResults[nk];
             } else {

@@ -5434,7 +5434,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                     if (confirm(
                         `같은 접수 그룹(${numbers})이 ${groupLogs.length}건 있습니다.\n` +
                         `[확인] 그룹 전체 삭제 (삭제 후 ${baseNumber}번으로 재입력 가능)${withSubs(groupLogs)}\n` +
-                        '[취소] 다음 화면에서 이 항목만 삭제할지 고릅니다'
+                        `[취소] 다음 화면에서 이 항목만 삭제할지 고릅니다${withSubs([targetLog])}`
                     )) {
                         this.deleteGroup(targetLog.groupId, baseNumber);
                     } else if (confirm(`${targetLog.receptionNumber}번만 삭제하시겠습니까?${withSubs([targetLog])}`)) {

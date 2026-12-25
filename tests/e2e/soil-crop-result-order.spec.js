@@ -850,4 +850,76 @@ test.describe('작물·필지·하위 지번을 지워도 검정결과는 제 �
         }, YEAR);
         expect(state).toEqual({ ls: { x_0_c0: { pH: '6.2' } }, idb: { x_0_c0: { pH: '6.2' } } });
     });
+
+    test('저장이 기다리는 사이 취소하고 같은 접수를 다시 열어 저장하면, 새 수정은 저장된다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        await deleteFirstCrop(page);
+        await delayReads(page, 800);
+        await page.click('#navSubmitBtn');
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
+        await page.click('.nav-btn[data-view="list"]');
+        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
+        await page.locator('#phoneNumber').fill('010-0000-3142');
+        await save(page);
+        const saved = await page.evaluate((y) => JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`) || '[]')
+            .map((l) => [l.cropsDisplay, l.phoneNumber]), YEAR);
+        expect(saved).toEqual([['고추, 배추', '010-0000-3142']]);
+        expect(await heuktoramPh(page)).toEqual({ 고추: '', 배추: '6.2' });
+    });
+
+    test('취소한 앞 저장이 끝난 뒤에야 다시 연 수정의 저장이 시작되고, 그 사이 한 번 더 눌러도 한 번만 돈다', async ({ page }) => {
+        await openSoil(page, [rec('x', '7', ['고추', '배추'])], { x_0_c1: { pH: '6.2' } });
+        // 결과 읽기를 하나씩 손으로 푼다 — 몇 번 읽었는지가 곧 저장이 몇 번 돌았는지다
+        await page.evaluate(() => {
+            const w = /** @type {any} */ (window);
+            const R = w.SoilResultRemap;
+            const real = R.readResults;
+            w.__gates = [];
+            R.readResults = async (y) => { await new Promise((r) => w.__gates.push(r)); return real(y); };
+        });
+        const gates = () => page.evaluate(() => /** @type {any} */ (window).__gates.length);
+        const release = (n) => page.evaluate((n) => /** @type {any} */ (window).__gates[n](), n);
+        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
+        await page.click('#navSubmitBtn');
+        await expect.poll(gates).toBe(1);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.cancelEditMode());
+        await page.click('.nav-btn[data-view="list"]');
+        await deleteFirstCrop(page);
+        await page.click('#navSubmitBtn');
+        await page.waitForTimeout(300);
+        expect(await gates()).toBe(1); // 앞 저장이 끝나기 전엔 읽지 않는다
+        await release(0);
+        await expect.poll(gates).toBe(2);
+        await page.click('#navSubmitBtn'); // 새 저장이 읽는 중
+        await page.waitForTimeout(300);
+        expect(await gates()).toBe(2);
+        await release(1);
+        await save(page);
+        expect(await gates()).toBe(2);
+        expect(await heuktoramPh(page)).toEqual({ 배추: '6.2' });
+    });
+
+    test('작물 이름을 고친 자리(같은 결과 행)는 같은 작물로 본다 — 저장된 값처럼, 입력하던 빈 칸 값도 고친 작물 행으로 간다', async ({ page, context }) => {
+        await openSoil(page, [rec('x', '7', ['무', '고추'])], { x_0_c0: { ec: '0.4' }, x_0_c1: { ec: '0.4' } });
+        const hk = await context.newPage();
+        await hk.goto('/heuktoram/');
+        await heuktoramPh(hk, false);
+        const cell = hk.locator('#tableBody tr').nth(1).locator('[data-field="pH"]'); // 고추 = 옛 키 x_0_c1, pH 는 빈 칸
+        await cell.click();
+        await cell.fill('6.6'); // 아직 셀 안
+        await page.locator('#logTableBody tr[data-id="x"] .btn-edit').first().click();
+        await page.locator('.btn-add-crop-compact').first().click();
+        await page.locator('.btn-remove-row[data-index="0"]').click(); // 무 삭제 → 고추가 앞자리로(행 배치 표지가 생긴다)
+        await page.locator('#crop-search-0').fill('감자'); // 같은 자리에서 이름만 고친다 — 결과 행 키를 잇는다
+        await page.click('#confirmCropAreaBtn');
+        await save(page);
+        await hk.waitForTimeout(500);
+        await cell.press('Tab');
+        await expect.poll(() => hk.evaluate(async (y) => {
+            const m = await /** @type {any} */ (window).AnalysisDB.getMap('soil', y);
+            return [m.x_0_c0, m.x_0_c1];
+        }, YEAR)).toEqual([{ ec: '0.4', pH: '6.6' }, undefined]);
+        const crops = await page.evaluate((y) => JSON.parse(localStorage.getItem(`soilSampleLogs_${y}`))[0].cropsDisplay, YEAR);
+        expect(crops).toBe('감자');
+    });
 });

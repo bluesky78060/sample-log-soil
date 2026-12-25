@@ -2328,13 +2328,22 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (!this.editingLogId && !this.checkBundleSelection(validParcels)) return;
 
         // 수정 저장은 결과를 옮기느라 비동기다 — 끝나기 전에 다시 누르면 같은 수정이 두 번 들어간다
-        if ((this.editingGroupId || this.editingLogId) && this._savingEdit) return this._savingEdit;
         if (this.editingGroupId || this.editingLogId) {
-            const run = this.editingGroupId
+            const session = this._editSession;
+            if (this._savingEdit && this._savingEditSession === session) return this._savingEdit;
+            const group = !!this.editingGroupId;
+            const start = () => (group
                 ? this._submitGroupEdit(validParcels, formData)
-                : this._submitSingleEdit(validParcels, formData);
-            this._savingEdit = run.finally(() => { this._savingEdit = null; });
-            return this._savingEdit;
+                : this._submitSingleEdit(validParcels, formData));
+            // 취소한 이전 수정의 저장이 남았으면 그것이 끝난 뒤 시작한다(세대가 달라 곧 중단된다) — 결과 이동이 겹치지 않게
+            const prev = this._savingEdit;
+            const run = prev
+                ? prev.catch(() => {}).then(() => (this._editSession === session ? start() : undefined))
+                : start();
+            const saving = run.finally(() => { if (this._savingEdit === saving) this._savingEdit = null; });
+            this._savingEdit = saving;
+            this._savingEditSession = session;
+            return saving;
         }
         return this._submitNewRegistration(validParcels, formData);
     }

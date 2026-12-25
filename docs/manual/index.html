@@ -524,7 +524,7 @@
         <div class="header">
             <h1>토양·퇴비 시료 접수 대장 사용 설명서</h1>
             <p>토양·가축분뇨 퇴비 시료 접수·관리 시스템</p>
-            <span class="version-badge">v1.14.25 - 2026년 12월 업데이트</span>
+            <span class="version-badge">v1.15.0 - 2026년 12월 업데이트</span>
         </div>
 
         <div class="toc">
@@ -566,7 +566,7 @@
                 <p>프로그램을 실행하면 가운데에 <strong>토양 카드</strong>가, 그 오른쪽에 <strong>토양 통계 패널</strong>이 나타납니다. 아래 그림에서 ① 통계 패널에 올해 접수된 시료 현황이 표시됩니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-01-main-CDGXsqqX.png" alt="메인 화면 (토양 카드 + 통계 패널, 4건 데이터)">
+                    <img src="../assets/step-01-main-BTUrnoL5.png" alt="메인 화면 (토양 카드 + 통계 패널, 4건 데이터)">
                     <div class="screenshot-caption">메인 화면 — 왼쪽: 토양 카드, 오른쪽: ① 토양 통계 패널(올해 접수 현황)</div>
                 </div>
 
@@ -585,7 +585,7 @@
                         <tr><td><strong>올해 접수</strong></td><td>현재 연도(예: 2026년)에 등록된 전체 시료 건수</td></tr>
                         <tr><td><strong>이번 달 접수</strong></td><td>접수일자 기준 이번 달 등록 건수</td></tr>
                         <tr><td><strong>완료율</strong></td><td>완료 토글이 켜진 비율(%) — 막대 그래프로 시각화</td></tr>
-                        <tr><td><strong>미완료</strong></td><td>완료되지 않은 <strong>본필지</strong> 건수 (하위필지 -1, -2는 제외)</td></tr>
+                        <tr><td><strong>미완료</strong></td><td>완료되지 않은 <strong>본필지</strong> 건수 (번호 뒤에 -1, -2가 붙은 건은 제외)</td></tr>
                     </tbody>
                 </table>
                 <div class="info-box">
@@ -596,7 +596,7 @@
                 <div class="feature-grid">
                     <div class="feature-card soil">
                         <h4>🌱 토양</h4>
-                        <p>논, 밭, 과수, 시설 토양 분석. 필지별 작물·면적, 본필지/하위필지 관리</p>
+                        <p>논, 밭, 과수, 시설 토양 분석. 지번마다 접수번호, 필지별 작물·면적, 여러 지번을 한 시료로 묶기</p>
                     </div>
                     <div class="feature-card label">
                         <h4>🌱 흙토람 결과 가져오기</h4>
@@ -651,7 +651,7 @@
                 <h3>① 접수번호·접수일자·접수방법 입력</h3>
                 <p>아래 그림의 <strong>①②③ 번호</strong>는 <strong>기본 정보</strong> 묶음(화면 왼쪽, 토양 시료 정보 아래)에 있는 칸입니다. 번호 순서대로 따라 하세요.</p>
                 <div class="screenshot">
-                    <img src="../assets/step-02-register-fields-Dq0YAN81.png" alt="접수 입력 필드 ①접수번호 ②접수일자 ③접수방법">
+                    <img src="../assets/step-02-register-fields-DTXsuS0Q.png" alt="접수 입력 필드 ①접수번호 ②접수일자 ③접수방법">
                     <div class="screenshot-caption">접수 입력 — ① 접수번호  ② 접수일자  ③ 접수방법(수령방법)</div>
                 </div>
 
@@ -671,7 +671,7 @@
                 <p>토양 시료 정보 줄에는 <strong>경지구분 1차 · 구분 · 목적(용도)</strong>가 한 줄로 나란히 있으며, 이 묶음이 <strong>접수 화면 맨 위</strong>에 옵니다. 아래 그림의 <strong>①번 위치</strong>(줄 맨 앞)에서 경지구분 1차를 드롭다운으로 고릅니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-11-landclass1-field-aPNjt94W.png" alt="접수 폼의 경지구분 1차 필드 ① — 줄 맨 앞, 구분·목적과 한 줄">
+                    <img src="../assets/step-11-landclass1-field-DQWuINcZ.png" alt="접수 폼의 경지구분 1차 필드 ① — 줄 맨 앞, 구분·목적과 한 줄">
                     <div class="screenshot-caption">① 경지구분 1차 — 토양 시료 정보 줄 맨 앞의 드롭다운(구분·목적과 같은 줄)</div>
                 </div>
 
@@ -699,7 +699,7 @@
                 </ol>
 
                 <div class="screenshot">
-                    <img src="../assets/step-03-submit-DJDz6FoA.png" alt="접수 등록 버튼 위치 ①">
+                    <img src="../assets/step-03-submit-N5vTsMrd.png" alt="접수 등록 버튼 위치 ①">
                     <div class="screenshot-caption">① "등록" 버튼을 누르면 접수가 저장됩니다</div>
                 </div>
 
@@ -709,14 +709,14 @@
                 </div>
 
                 <h3>필지 정보 입력</h3>
-                <p>하나의 접수 건에 여러 필지를 등록할 수 있습니다. <strong>"+ 필지 추가"</strong> 버튼을 눌러 필지를 하나씩 추가하세요. 필지마다 본필지와 하위필지(같은 필지에 여러 시료가 접수될 때)를 별도로 입력할 수 있습니다.</p>
+                <p>하나의 접수 건에 여러 필지를 등록할 수 있습니다. <strong>"+ 필지 추가"</strong> 버튼을 눌러 필지를 하나씩 추가하세요. <strong>지번마다 접수번호가 따로 붙습니다</strong>(예: 503, 504, 505). 예전의 「하위 필지」 입력칸은 없어졌습니다.</p>
                 <table class="data-table">
                     <thead>
                         <tr><th>항목</th><th>설명</th></tr>
                     </thead>
                     <tbody>
                         <tr><td><strong>필지 주소 (주 지번)</strong></td><td>리·지번 입력 후 Enter (예: 내성리 224, 내성리 산 423). 설정에서 지정한 <strong>기본 시·도</strong>를 기준으로, 리 이름만 입력해도 읍면리가 자동완성됩니다.</td></tr>
-                        <tr><td><strong>하위 필지</strong></td><td>같은 필지에 추가 시료가 있을 때 입력. 접수번호가 자동으로 -1, -2 식으로 부여됩니다.</td></tr>
+                        <tr><td><strong>묶음</strong></td><td>필지가 2개 이상일 때만 보입니다. 아래 「한 시료로 묶기」를 참고하세요.</td></tr>
                         <tr><td><strong>작물명</strong></td><td>예: 고추. <strong>"+ 추가 작물"</strong> 버튼으로 같은 필지에 여러 작물을 등록할 수 있습니다.</td></tr>
                         <tr><td><strong>면적</strong></td><td>숫자만 입력하면 천 단위 콤마가 자동 적용됩니다 (단위: 평).</td></tr>
                         <tr><td><strong>기타 주소</strong></td><td>예: 1동, 2동 등 동·번지 외 추가 정보를 메모로 입력할 수 있습니다.</td></tr>
@@ -724,8 +724,24 @@
                 </table>
 
                 <div class="info-box">
-                    <h4>ℹ️ 본필지 vs 하위필지</h4>
-                    <p>접수번호가 <code>503</code>은 본필지, <code>503-1</code>·<code>503-2</code>는 하위필지입니다. <strong>완료 토글</strong>은 본필지·하위필지가 그룹으로 함께 동작하며, 메인 화면 통계의 "미완료" 카운트는 본필지만 집계합니다.</p>
+                    <h4>ℹ️ 503-1, 503-2 번호는 언제 붙나요?</h4>
+                    <p>한 필지에 <strong>작물을 여러 개</strong> 입력하면 작물마다 <code>503</code>, <code>503-1</code>, <code>503-2</code>처럼 번호가 붙고, 검정결과는 함께 입력됩니다. 예전 버전에서 하위필지로 접수한 자료(<code>503-1</code> 등)는 그대로 남아 있습니다. <strong>완료 토글</strong>은 <code>503</code>·<code>503-1</code>이 함께 동작하며, 메인 화면 통계의 "미완료" 카운트는 뒤에 -1, -2가 붙지 않은 번호만 집계합니다.</p>
+                </div>
+
+                <h3>한 시료로 묶기</h3>
+                <p>여러 지번의 흙을 섞어 <strong>시료 하나로 분석</strong>할 때 씁니다. 필지를 2개 이상 추가하면 필지 목록 위에 <strong>「이 필지들은」</strong> 선택이 나타납니다.</p>
+                <ul>
+                    <li><strong>지번마다 다른 시료</strong>(기본값): 지번마다 검정결과를 따로 입력합니다.</li>
+                    <li><strong>한 시료로 묶음</strong>: 필지마다 <strong>묶음 1, 묶음 2 …</strong>를 고릅니다. 같은 묶음의 지번은 흙토람 화면에서 검정결과가 함께 입력됩니다. 한 접수 안에 묶음을 여러 개 만들 수 있고, 「묶음 없음」으로 둔 지번은 따로 입력합니다.</li>
+                </ul>
+                <div class="screenshot">
+                    <img src="../assets/step-16-sample-bundle-BHO5FN27.png" alt="한 시료로 묶기 선택 ①과 필지별 묶음 선택 ②">
+                    <div class="screenshot-caption">① 필지가 2개 이상이면 나타나는 선택 · ② 필지마다 묶음 번호를 고릅니다</div>
+                </div>
+                <p>지번마다 접수번호는 따로이고, 흙토람 내보내기에도 지번마다 자기 번호로 나가며, 작물이 여러 개면 행이 나뉩니다. 목록에는 <strong>「묶음」</strong> 표시가 붙고, 접수대장 엑셀에는 맨 끝에 <strong>「묶음」</strong> 열이 생깁니다.</p>
+                <div class="warning-box">
+                    <h4>⚠️ 묶음에는 지번이 2개 이상 있어야 합니다</h4>
+                    <p>지번이 1개뿐인 묶음이 있으면 저장되지 않고 안내가 뜹니다. 지번을 더 고르거나 「묶음 없음」으로 바꿔 주세요. 묶음은 <strong>한 번의 접수 안에서만</strong> 만들 수 있습니다. 묶인 번호를 지우면 묶음 전체를 지울지, 그 번호만 지울지 묻습니다.</p>
                 </div>
 
                 <div class="tip-box">
@@ -747,7 +763,7 @@
                 </ol>
 
                 <div class="screenshot">
-                    <img src="../assets/step-04-list-DHARZT3k.png" alt="접수 목록 4건 전체">
+                    <img src="../assets/step-04-list-DcgO-vj7.png" alt="접수 목록 4건 전체">
                     <div class="screenshot-caption">접수 목록 화면 — 연도별 조회·필터·검색 기능이 위쪽에 모여 있습니다</div>
                 </div>
 
@@ -761,7 +777,7 @@
                 <p>목록 위쪽에는 <strong>경지구분 1차</strong> 드롭다운이 있습니다. 분류를 하나 고르면 그 분류로 접수한 시료만 보입니다. <strong>"전체 경지구분"</strong>을 고르면 모든 시료가 함께 나옵니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-12-landclass1-tab-Be55n_yA.png" alt="접수 목록의 경지구분 1차 드롭다운 ① — 농가의뢰·개량제·직불 혼재 4건">
+                    <img src="../assets/step-12-landclass1-tab-CoPGAjPM.png" alt="접수 목록의 경지구분 1차 드롭다운 ① — 농가의뢰·개량제·직불 혼재 4건">
                     <div class="screenshot-caption">① 경지구분 1차 드롭다운 — 고른 분류의 시료만 모아서 보여줍니다</div>
                 </div>
 
@@ -829,7 +845,7 @@
                 </ol>
 
                 <div class="screenshot">
-                    <img src="../assets/step-05-heuktoram-0BWnDWZJ.png" alt="흙토람 버튼 위치">
+                    <img src="../assets/step-05-heuktoram-B8_9M5j0.png" alt="흙토람 버튼 위치">
                     <div class="screenshot-caption">토양 화면 위쪽 도구 모음의 "흙토람" 버튼 위치</div>
                 </div>
 
@@ -855,7 +871,7 @@
                 <p>흙토람 화면을 열면 아래처럼 <strong>표 하나에 모든 시료가 한 줄씩</strong> 나타납니다. 앞서 접수해 둔 토양 시료가 자동으로 줄마다 채워지므로, 따로 옮겨 적을 필요가 없습니다. 화면 오른쪽 위에는 전체 <strong>건수</strong>가 표시됩니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-09-heuktoram-list-CKX_90KZ.png" alt="흙토람 리스트 화면 — 접수 정보와 검정 결과 표, 상단 툴바">
+                    <img src="../assets/step-09-heuktoram-list-CKn5GgPh.png" alt="흙토람 리스트 화면 — 접수 정보와 검정 결과 표, 상단 툴바">
                     <div class="screenshot-caption">흙토람 리스트 화면 — ① 채취년도·시료채취자·토양검정일·용도구분 입력칸 / ② 일괄적용 / ③ 내보내기 양식(흙토람 서식·공익직불제) 선택 + 내보내기</div>
                 </div>
 
@@ -881,7 +897,7 @@
                 <p>흙토람에서 내려받은 검사 수치 엑셀을 시료에 채워 넣는 단계입니다. 화면 위쪽 도구 모음의 <strong>"엑셀 가져오기"</strong> 버튼을 누르면 아래 입력 창(작은 창)이 열립니다. 이 창에서 엑셀의 어느 칸이 어떤 검정 항목인지 연결해 줍니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-10-heuktoram-input-BDKfkvrd.png" alt="엑셀로 결과 입력 창 — 파일 업로드/붙여넣기, 매칭 키, 필드 매핑">
+                    <img src="../assets/step-10-heuktoram-input-DWsXluCn.png" alt="엑셀로 결과 입력 창 — 파일 업로드/붙여넣기, 매칭 키, 필드 매핑">
                     <div class="screenshot-caption">"엑셀로 결과 입력" 창 — ① 엑셀 파일 업로드 / 텍스트 붙여넣기 선택 → 매칭 키(시료번호) → 흙토람 필드 매핑(소수점 지정)</div>
                 </div>
 
@@ -904,7 +920,7 @@
                         <li><strong>4. 옵션</strong>
                             <ul style="list-style: disc;">
                                 <li><strong>빈 셀은 덮어쓰지 않음 (권장)</strong>: 엑셀의 빈 칸은 무시.</li>
-                                <li><strong>본필지 결과를 하위필지(-1, -2)에 자동 동기화</strong>: 같은 접수번호 그룹에 결과 자동 반영.</li>
+                                <li><strong>본필지 결과를 하위필지(-1, -2)·한 시료로 묶인 번호에 자동 동기화</strong>: 같은 접수번호 그룹과 같은 묶음에 결과 자동 반영. 묶인 번호끼리 엑셀 값이 서로 다르면 저장하지 않고 미리보기에 알립니다.</li>
                                 <li><strong>기존값이 있을 때</strong>: 미리보기/항상 덮어쓰기/빈 칸만 채우기/기존값 유지 4가지 정책 선택.</li>
                             </ul>
                         </li>
@@ -947,7 +963,7 @@
                 <p>접수한 내용을 고치거나, 엑셀로 저장하거나, 한꺼번에 등록하는 등 데이터를 다루는 방법을 모읍니다. 아래 그림은 ① 엑셀 내보내기, ② 엑셀 서식 다운로드 버튼의 위치를 보여줍니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-06-data-mgmt-CNTAo4RV.png" alt="엑셀 내보내기①·서식 다운로드② 버튼 위치">
+                    <img src="../assets/step-06-data-mgmt-CUaQ-xQW.png" alt="엑셀 내보내기①·서식 다운로드② 버튼 위치">
                     <div class="screenshot-caption">데이터 관리 버튼 — ① 엑셀 내보내기  ② 엑셀 서식 다운로드</div>
                 </div>
 
@@ -1029,7 +1045,7 @@
                 </ol>
 
                 <div class="screenshot">
-                    <img src="../assets/step-13-import-modal-CszL9QCR.png" alt="엑셀 가져오기 모달 — ①엑셀 데이터 입력·②컬럼 매핑·③경지구분 1차 일괄선택·④옵션·⑤미리보기">
+                    <img src="../assets/step-13-import-modal-Dy9g9Vav.png" alt="엑셀 가져오기 모달 — ①엑셀 데이터 입력·②컬럼 매핑·③경지구분 1차 일괄선택·④옵션·⑤미리보기">
                     <div class="screenshot-caption">엑셀 가져오기 창 — ① 엑셀 데이터 입력 / ② 컬럼 매핑 / ③ 경지구분 1차 일괄선택 / ④ 옵션 / ⑤ 미리보기</div>
                 </div>
 
@@ -1172,7 +1188,7 @@
                 <p>검사 결과를 우편으로 보낼 때 봉투에 붙일 <strong>주소 라벨</strong>을 인쇄합니다. 아래 그림이 라벨 인쇄 화면입니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-07-label-DusZd8hk.png" alt="라벨 인쇄 화면">
+                    <img src="../assets/step-07-label-B3K504Gr.png" alt="라벨 인쇄 화면">
                     <div class="screenshot-caption">라벨 인쇄 화면 — 인쇄할 주소 목록과 시작 위치 선택</div>
                 </div>
 
@@ -1260,7 +1276,7 @@
                 </ol>
 
                 <div class="screenshot">
-                    <img src="../assets/step-08-settings-CMz7UedE.png" alt="설정 화면">
+                    <img src="../assets/step-08-settings-CwcztAUx.png" alt="설정 화면">
                     <div class="screenshot-caption">설정 화면 — 기관명·데이터 관리·잔재 정리</div>
                 </div>
 
@@ -1349,7 +1365,7 @@
                 <h3>접수 등록하기</h3>
 
                 <div class="screenshot">
-                    <img src="../assets/step-14-compost-register-C4IqnUdJ.png" alt="퇴비 접수 입력 화면 ①접수번호 ②접수일자 ③개인/법인 구분">
+                    <img src="../assets/step-14-compost-register-Cx-bed7o.png" alt="퇴비 접수 입력 화면 ①접수번호 ②접수일자 ③개인/법인 구분">
                     <div class="screenshot-caption">퇴비 접수 입력 — ① 접수번호(자동)  ② 접수일자  ③ 개인 / 법인 구분</div>
                 </div>
 
@@ -1367,7 +1383,7 @@
                 <p>위쪽 <strong>목록</strong> 버튼을 누르면 그해 접수한 퇴비 시료가 표로 나옵니다. 토양 목록과 마찬가지로 다음을 할 수 있습니다.</p>
 
                 <div class="screenshot">
-                    <img src="../assets/step-15-compost-list-DYQkvhwZ.png" alt="퇴비 접수 목록 화면">
+                    <img src="../assets/step-15-compost-list-6MsxFmzB.png" alt="퇴비 접수 목록 화면">
                     <div class="screenshot-caption">퇴비 접수 목록 — 검색·완료 표시·수정·삭제를 여기서 합니다</div>
                 </div>
 
@@ -1474,9 +1490,10 @@
                         <ul style="margin: 0 0 0 20px; list-style: disc;">
                             <li><strong>필지</strong>: 흙을 채취한 땅 한 구획입니다.</li>
                             <li><strong>본필지</strong>: 한 땅의 대표 시료입니다. 접수번호가 <code>503</code>처럼 숫자만 있습니다.</li>
-                            <li><strong>하위필지</strong>: 같은 땅에서 추가로 채취한 시료입니다. 접수번호가 <code>503-1</code>, <code>503-2</code>처럼 뒤에 번호가 붙습니다.</li>
+                            <li><strong>하위필지</strong>: 예전 버전에서 같은 땅의 추가 시료를 적던 방식입니다. 새 접수에는 입력칸이 없고 지번마다 접수번호가 따로 붙습니다. 예전 자료(<code>503-1</code> 등)는 그대로 남아 있습니다.</li>
+                            <li><strong><code>503-1</code>, <code>503-2</code></strong>: 지금은 한 필지에 작물을 여러 개 입력했을 때 붙습니다.</li>
                         </ul>
-                        <p style="margin-top: 10px;">완료 표시는 본필지와 하위필지가 한 묶음으로 함께 처리됩니다.</p>
+                        <p style="margin-top: 10px;">완료 표시는 <code>503</code>과 <code>503-1</code>이 함께 처리되고, 한 시료로 묶인 번호도 함께 처리됩니다.</p>
                     </div>
                 </details>
 
@@ -1550,7 +1567,7 @@
         </div>
 
         <div class="footer">
-            <p>토양·퇴비 시료 접수 대장 v1.14.25</p>
+            <p>토양·퇴비 시료 접수 대장 v1.15.0</p>
         </div>
     </div>
 </body>

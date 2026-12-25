@@ -350,3 +350,26 @@ test.describe('여러 필지 삭제 경로의 하위필지 안내 (SLS-1-315)', 
         expect(await logCount(page)).toBe(2);
     });
 });
+
+// SLS-1-319: 설정 화면의 `.form-group input { width: 100% }` 가 체크박스에도 걸려
+// 체크박스가 전체 너비 입력칸처럼 늘어나고 라벨이 밀려났다.
+test.describe('SLS-1-319 설정 체크박스 배치', () => {
+    test('하위필지 접수 체크박스는 입력칸처럼 늘어나지 않고 라벨 옆에 붙는다', async ({ page }) => {
+        await page.goto('/settings/');
+        const box = page.locator('#subLotSettingToggle');
+        await expect(box).toBeVisible();
+        const b = await box.boundingBox();
+        const label = await page.locator('label:has(#subLotSettingToggle)').boundingBox();
+        expect(b && b.width, '체크박스 너비').toBeLessThan(40);
+        // 체크박스 오른쪽 끝과 라벨 글자 사이가 멀지 않다 = 나란히 있다
+        expect(label && b && label.width - b.width, '라벨 글자 영역이 있다').toBeGreaterThan(100);
+        const textBox = await page.locator('label:has(#subLotSettingToggle)').evaluate((el) => {
+            const r = document.createRange();
+            r.selectNodeContents(el.lastChild);
+            const rect = r.getBoundingClientRect();
+            return { left: rect.left, height: rect.height };
+        });
+        expect(textBox.left - (b.x + b.width), '체크박스~글자 간격').toBeLessThan(30);
+        expect(textBox.height, '라벨이 한 줄').toBeLessThan(30);
+    });
+});

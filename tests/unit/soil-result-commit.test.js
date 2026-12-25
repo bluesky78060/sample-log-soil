@@ -132,3 +132,19 @@ describe('기본 저장소는 옮겼는데 백업 사본을 못 쓴 경우 (PR #
         expect(JSON.parse(localStorage.getItem(LS))).toEqual(db.rows)
     })
 })
+
+describe('읽은 뒤 지울 행에 들어온 결과 (PR #66 5번)', () => {
+    it('결과가 없던 지울 행도 기대값에 들어 있어, 그사이 입력되면 이동이 충돌로 막힌다', async () => {
+        db.rows.x_0_c1 = undefined
+        delete db.rows.x_0_c1
+        const old = log(['고추', '배추'])
+        const { map } = await R.readResults(YEAR)
+        // 배추(결과 없음)를 지운다 — 확인창 없이 저장되는 경우
+        const p = R.plan([old], [{ ...old, parcels: [{ ...old.parcels[0], crops: R.tagCrops(old.parcels[0].crops, R.rowKeySet(old), 'x', 0).slice(0, 1) }] }], map)
+        expect(p.lost).toEqual([])
+        expect('x_0_c1' in p.expected).toBe(true)
+        db.rows.x_0_c1 = { pH: '7.7' } // 다른 창이 그사이 입력
+        expect((await R.commit(YEAR, 'idb', p.expected, p.patch)).conflict).toBe(true)
+        expect(db.rows.x_0_c1).toEqual({ pH: '7.7' })
+    })
+})

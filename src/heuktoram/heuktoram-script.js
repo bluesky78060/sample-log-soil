@@ -595,11 +595,17 @@ class HeuktoramManager {
         if (idb) {
             try {
                 map = (await window.AnalysisDB.getMap('soil', this.selectedYear)) || {};
+                window.SoilResultRemap.healMirror(this.selectedYear, map);
             } catch (e) {
                 (window.logger?.warn || console.warn)('IDB 검정 결과 로드 실패, LS 폴백:', e);
             }
         }
         const fallback = idb && !map;
+        if (!map && window.SoilResultRemap.mirrorStale(this.selectedYear)) {
+            // 사본이 결과 이동 전 배치일 수 있다 — 보여 주면 다른 작물의 결과가 붙는다
+            window.showToast?.('검정결과 기본 저장소를 읽지 못했고 백업 사본은 최신이 아니라 결과를 표시하지 않습니다. 화면을 다시 열어 주세요.', 'error');
+            map = {};
+        }
         if (!map) {
             try { map = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; }
             catch (e) {

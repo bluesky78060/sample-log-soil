@@ -203,7 +203,9 @@
         if (DB) {
             try {
                 await DB.init();
-                return { map: await DB.getMap(TYPE, year), store: 'idb' };
+                const map = await DB.getMap(TYPE, year);
+                healMirror(year, map);
+                return { map, store: 'idb' };
             } catch (error) {
                 // 흙토람 창은 IDB가 열리면 IDB만 읽는다 — 여기서 미러만 고치면 그 창에는 안 보인다
                 return { map: null, store: null, error };
@@ -233,15 +235,42 @@
             } catch (error) {
                 return error && error.name === 'ResultConflict' ? { ok: false, conflict: true } : { ok: false, error };
             }
-            try { localStorage.setItem(lsKey(year), JSON.stringify(applyTo(readLs(year), patch))); }
-            catch (e) { (window.logger?.warn || console.warn)('LS 백업 실패(IDB는 저장됨):', e); }
+            if (!mirrorStale(year)) {
+                try { localStorage.setItem(lsKey(year), JSON.stringify(applyTo(readLs(year), patch))); }
+                catch (e) {
+                    (window.logger?.warn || console.warn)('LS 백업 실패(IDB는 저장됨):', e);
+                    markMirrorStale(year);
+                }
+            }
             return { ok: true };
         }
+        // 기본 저장소를 쓰던 연도의 사본이 낡았다 — 그 위에 쓰면 옛 배치의 값이 살아난다
+        if (mirrorStale(year)) return { ok: false, error: new Error('검정결과 백업 사본이 최신이 아닙니다') };
         const cur = readLs(year);
         if (Object.keys(expected).some(k => stableJson(cur[k]) !== stableJson(expected[k]))) return { ok: false, conflict: true };
         try { localStorage.setItem(lsKey(year), JSON.stringify(applyTo(cur, patch))); }
         catch (error) { return { ok: false, error }; }
         return { ok: true };
+    }
+
+    /**
+     * IDB 는 바꿨는데 LS 사본을 못 쓴 연도. 옛 배치의 사본을 남기면 IDB 를 못 읽어 사본으로 연 화면에서
+     * 다른 작물의 결과가 붙는다 — 사본을 지우고 표시해 둔다. 다음에 IDB 를 읽으면 통째로 다시 쓴다.
+     */
+    const staleKey = (year) => `soilResultMirrorStale_${year}`;
+    function markMirrorStale(year) {
+        try { localStorage.removeItem(lsKey(year)); } catch { /* 지우지도 못하면 아래 표시가 사본을 막는다 */ }
+        try { localStorage.setItem(staleKey(year), String(Date.now())); } catch { /* 사본이 지워졌으면 비어 보일 뿐이다 */ }
+    }
+    function mirrorStale(year) {
+        try { return localStorage.getItem(staleKey(year)) !== null; } catch { return false; }
+    }
+    function healMirror(year, map) {
+        if (!map || !mirrorStale(year)) return;
+        try {
+            localStorage.setItem(lsKey(year), JSON.stringify(map));
+            localStorage.removeItem(staleKey(year));
+        } catch { /* 여전히 못 쓰면 표시를 남겨 둔다 */ }
     }
 
     /**
@@ -302,6 +331,6 @@
     window.SoilResultRemap = {
         LAYOUT_KEY, inverse, splitLayout, movesBetween, moveKey, beginMove, endMove, moveInProgress,
         bareKey, mainKey, subKey, rowsOf, rowKeySet, hasData, stableJson, plan, stripTags,
-        tagCrops, tagSubLots, readResults, commit, applyTo, mirrorDiff
+        tagCrops, tagSubLots, readResults, commit, applyTo, mirrorDiff, mirrorStale, healMirror
     };
 })();

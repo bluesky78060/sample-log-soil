@@ -2800,7 +2800,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                 crops: p.crops.map(c => ({ ...c })),
                 category: p.category || '',
                 purpose: p.purpose || '',
-                note: p.note || ''
+                note: p.note || '',
+                ...(p._vacantResultKey && p.crops.length === 0 ? { _vacantResultKey: p._vacantResultKey } : {}) // stripTags가 뺀다
             })),
             updatedAt: new Date().toISOString()
         };
@@ -3121,6 +3122,9 @@ class SoilSampleManager extends window.BaseSampleManager {
                     purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, log) : (parcel.purpose || ''),
                     note: parcel.note || ''
                 };
+                // 작물 없는 대표 지번 행의 결과는 그 지번이 잇는다 (SLS-1-315). 옮길 작물이 그 키를 들고 있으면 주지 않는다
+                const vacantKey = window.SoilResultRemap.mainKey(log.id, pi, 0);
+                if (crops.length === 0 && window.SoilResultRemap.rowKeySet(log).has(vacantKey)) newParcel._vacantResultKey = vacantKey;
                 this.parcels.push(newParcel);
                 this.renderParcelCard(newParcel, this.parcels.length);
             });

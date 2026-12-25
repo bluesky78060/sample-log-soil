@@ -85,7 +85,9 @@
                 crops: isSplit ? [plainCrop(crop)] : parcel.crops.map(plainCrop),
                 category: parcel.category || '',
                 purpose: parcel.purpose || '',
-                note: parcel.note || ''
+                note: parcel.note || '',
+                // 작물 없는 대표 지번 행의 원래 결과 키 — 결과 이동 계산용, 저장 전에 stripTags가 뺀다
+                ...(!isSplit && parcel._vacantResultKey && parcel.crops.length === 0 ? { _vacantResultKey: parcel._vacantResultKey } : {})
             }],
             lotAddress: parcel.lotAddress,
             area: (isSplit ? cropAreaM2(crop) : totalAreaM2(parcel.crops)).toString(),

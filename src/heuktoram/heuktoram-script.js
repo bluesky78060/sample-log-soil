@@ -856,7 +856,8 @@ class HeuktoramManager {
         let entryCounter = 0; // isSubLot 판정용 (0 = 첫 필지 첫 작물)
         for (let pi = 0; pi < log.parcels.length; pi++) {
             const parcel = log.parcels[pi];
-            const crops = parcel.crops || [{ name: '', area: '', code: '' }];
+            // 상위 작물을 모두 하위필지로 보내도 대표 지번 행은 남긴다 — `[] || …`는 []라 폴백이 안 걸린다 (SLS-1-315)
+            const crops = (parcel.crops && parcel.crops.length > 0) ? parcel.crops : [{ name: '', area: '', code: '' }];
 
             for (let ci = 0; ci < crops.length; ci++) {
                 rows.push({

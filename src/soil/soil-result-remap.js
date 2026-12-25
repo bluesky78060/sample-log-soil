@@ -28,7 +28,8 @@
 
     /**
      * 흙토람 행과 같은 순서·같은 키의 행 목록. origin = 수정 화면이 달아 둔 원래 행 키.
-     * `parcel.crops`가 빈 배열이면 행이 없다(흙토람과 같다 — `[] || …`는 []).
+     * 상위 작물이 없어도 대표 지번 행 하나(`_c0`)를 둔다 — 작물을 모두 하위필지로 보낸 필지의 지번이 흙토람에서 빠지지 않게.
+     * 그 행의 원래 키는 필지의 `_vacantResultKey`다.
      */
     function rowsOf(log) {
         const rows = [];
@@ -38,8 +39,10 @@
             return rows;
         }
         log.parcels.forEach((parcel, pi) => {
-            const crops = parcel.crops || [{ name: '' }];
-            crops.forEach((crop, ci) => rows.push({
+            if (!parcel.crops || parcel.crops.length === 0) {
+                rows.push({ key: mainKey(id, pi, 0), log, parcel, subLot: null, crop: null, origin: parcel._vacantResultKey || null });
+            }
+            (parcel.crops || []).forEach((crop, ci) => rows.push({
                 key: mainKey(id, pi, ci), log, parcel, subLot: null, crop, origin: crop._resultKey || null
             }));
             (parcel.subLots || []).forEach((raw, si) => {
@@ -151,7 +154,7 @@
         if (!Array.isArray(log.parcels)) return log;
         return {
             ...log,
-            parcels: log.parcels.map(p => ({
+            parcels: log.parcels.map(({ _vacantResultKey, ...p }) => ({ // eslint-disable-line no-unused-vars
                 ...p,
                 crops: Array.isArray(p.crops) ? p.crops.map(cleanCrop) : p.crops,
                 subLots: Array.isArray(p.subLots) ? p.subLots.map(cleanSub) : p.subLots

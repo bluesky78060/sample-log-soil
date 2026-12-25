@@ -111,7 +111,8 @@ describe('populateFormForEdit — 단일 필지(비그룹) 레코드', () => {
         expect(p.category).toBe('밭')
         expect(p.purpose).toBe('자가소비')
         expect(p.lotAddress).toBe('경북 봉화군 2')
-        expect(p.crops).toEqual([{ name: '콩', area: '150' }])
+        // 작물 없는 대표 지번에도 흙토람 행(_c0)이 있다 — 폴백 작물이 그 결과를 잇는다 (SLS-1-315 리뷰)
+        expect(p.crops).toEqual([{ name: '콩', area: '150', _resultKey: '12_0_c0' }])
     })
 
     it('parcels 없는 레거시 레코드는 빈 필지 1개 + lotAddress 채움', () => {
@@ -191,13 +192,13 @@ describe('populateFormForGroupEdit — 그룹(동일 baseNumber) 레코드', () 
         expect(p0.category).toBe('과수')
         expect(p0.purpose).toBe('판매')
         expect(p0.lotAddress).toBe('과수원 주소')
-        expect(p0.crops).toEqual([{ name: '사과', area: '300', origLogId: '31' }])
+        expect(p0.crops).toEqual([{ name: '사과', area: '300', origLogId: '31', _resultKey: '31_0_c0' }])
 
         const p1 = m.parcels[1]
         expect(p1.category).toBe('밭')
         expect(p1.purpose).toBe('자가소비')
         expect(p1.lotAddress).toBe('밭 주소')
-        expect(p1.crops).toEqual([{ name: '배추', area: '150', origLogId: '32' }])
+        expect(p1.crops).toEqual([{ name: '배추', area: '150', origLogId: '32', _resultKey: '32_0_c0' }])
     })
 
     it('parcels 필드 자체가 없는(undefined) 멤버도 stub 합성으로 카드 누락 없이 폴백', () => {

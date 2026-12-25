@@ -608,6 +608,47 @@
                  이미 저장된 자료를 사용자가 직접 확인해야 하고, 그 값이 흙토람·공익직불제
                  제출 파일의 주소 칸으로 나가기 때문이다. 나머지는 개선이라 붙이지 않는다. -->
             <!-- v1.14.11 -->
+            <!-- v1.15.1 -->
+            <!-- data-popup: 첫 항목에만 붙인다 (SLS-1-314).
+                 v1.15.0 노트가 「맨 앞 작물을 지우는 경우는 아직」이라 알렸으니 고쳐졌다는 것과,
+                 이미 밀린 값·다른 PC의 결과는 사용자가 직접 확인해야 한다는 것을 알려야 한다.
+                 확인창은 토양 접수 수정 저장(_submitSingleEdit·_submitGroupEdit)에서만 뜬다 — 새 접수 등록·흙토람 화면 저장에서 뜬다고 쓰지 않는다. -->
+            <div class="version-entry">
+                <div class="version-dot latest"></div>
+                <div class="version-card">
+                    <div class="version-card-header">
+                        <div>
+                            <div class="version-meta">
+                                <span class="version-number">v1.15.1</span>
+                                <span class="version-date">2026-12-25</span>
+                            </div>
+                            <div class="version-title">🧭 작물·지번을 지워도 검정결과가 제 작물을 따라갑니다</div>
+                        </div>
+                        <div class="badge-row">
+                            <span class="badge badge-latest">★ 최신</span>
+                        </div>
+                    </div>
+                    <ul class="change-list">
+                        <li data-popup><strong>토양 접수를 수정하면서 앞쪽 작물·필지·하위 지번을 지우고 저장하면,
+                            검정결과를 그 작물·지번의 새 자리로 함께 옮겨, 남은 작물의 결과가 다른 작물로 밀리거나 빈칸이 되지 않습니다.</strong>
+                            v1.15.0에서 남아 있던 <strong>맨 앞 작물을 지우는 경우</strong>도 이번에 고쳤습니다.
+                            (검정결과 저장소를 열지 못하면 결과를 옮길 수 없어, 저장 전에 확인창으로 먼저 묻습니다.)
+                            다만 <strong>이전 버전에서 이미 밀려난 결과는 자동으로 되돌아오지 않습니다.</strong>
+                            또 검정결과는 이 PC에만 저장되므로 <strong>이 PC에 입력한 결과만 옮겨지고,
+                            다른 PC에 입력한 결과는 그 PC의 옛 자리에 남습니다.</strong>
+                            예전에 이렇게 수정한 접수나 여러 PC에서 결과를 입력한 접수는 흙토람 화면에서 검정결과를 확인해 주세요.</li>
+                        <li>토양 접수의 <strong>「수정」을 저장할 때</strong> 다음 경우에는 저장 전에 확인창이 뜹니다.
+                            지우거나 바꾼 작물·필지·하위 지번의 검정결과가 옮겨 갈 줄이 없어 지워질 때,
+                            검정결과 저장소를 열지 못해 결과를 옮길 수 없을 때,
+                            이 PC의 기본 저장소와 백업 사본의 값이 서로 다를 때입니다.
+                            <strong>취소하면 접수와 검정결과 모두 그대로 남습니다.</strong></li>
+                        <li>흙토람 화면을 열어 둔 채 다른 창에서 접수를 수정하면, 흙토람 화면이 새 줄 배치로 다시 열리고
+                            입력하던 값은 같은 작물의 새 줄에 저장됩니다. 지워진 작물에 입력하던 값이나
+                            다른 흙토람 창이 먼저 고친 칸의 값은 저장하지 않고 안내합니다.</li>
+                    </ul>
+                </div>
+            </div>
+
             <!-- v1.15.0 -->
             <!-- data-popup: 세 항목에만 붙인다 (SLS-1-312).
                  ① 하위 필지 칸이 없어지고 지번마다 번호가 붙는다 — 접수 입력 방식이 눈에 보이게 바뀐다.
@@ -616,7 +657,7 @@
                     맨 앞 작물을 지우는 경우(하위 지번 결과·한 행에 작물을 함께 적은 단건)는 아직 고치지 않았다 — 고쳤다고 쓰지 않는다.
                  흙토람에 올려 받아들여지는지는 확인하지 않았다 — 그렇다고 쓰지 않는다. -->
             <div class="version-entry">
-                <div class="version-dot latest"></div>
+                <div class="version-dot"></div>
                 <div class="version-card">
                     <div class="version-card-header">
                         <div>
@@ -625,9 +666,6 @@
                                 <span class="version-date">2026-12-23</span>
                             </div>
                             <div class="version-title">🧺 지번마다 접수번호가 붙고, 여러 지번을 한 시료로 묶을 수 있습니다</div>
-                        </div>
-                        <div class="badge-row">
-                            <span class="badge badge-latest">★ 최신</span>
                         </div>
                     </div>
                     <ul class="change-list">

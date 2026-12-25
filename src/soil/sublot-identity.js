@@ -6,8 +6,8 @@
  * 인덱스가 아니라 주소를 키로 쓰는 이유: 하위필지를 지우면 인덱스가 밀려 다른 하위필지를 가리킨다.
  * 그래서 주소 중복은 `canAdd`가 입력 때 막는다.
  *
- * ⚠️ 옛 꼬리표(배정만 하고 옮기지 않은 작물)는 로드 때 옮기지 않는다. 옮기면 흙토람 결과 행 키(자리 순서)가
- *    밀려 결과가 다른 작물에 붙는다 — 그 접수를 수정 화면에서 확정할 때 결과 이동(SLS-1-314)과 함께 옮긴다.
+ * 옛 꼬리표(배정만 하고 옮기지 않은 작물)는 `migrateParcels`가 옮긴다. 결과 행 키가 자리 순서라
+ * 부르는 쪽이 결과 이동(SLS-1-314)과 함께 써야 한다 — 토양 화면 로드(`_migrateLegacySubLots`)와 수정 화면.
  *
  * @global window.SubLotIdentity
  */
@@ -167,8 +167,47 @@
         return canJudge(parcel && parcel.subLots);
     }
 
+    /** 꼬리표만 달고 상위에 남은 작물이 있는가 — 가리킬 하위필지가 없는 꼬리표(분할 레코드의 형제)는 세지 않는다 */
+    function needsMigration(parcels) {
+        return (Array.isArray(parcels) ? parcels : []).some((parcel) => {
+            if (!parcel || !Array.isArray(parcel.crops)) return false;
+            const byKey = indexSubLots(parcel.subLots, false);
+            return parcel.crops.some((c) => c && String(c.subLotTarget ?? ALL) !== ALL && byKey.has(String(c.subLotTarget)));
+        });
+    }
+
+    /**
+     * 옛 꼬리표 배정을 실제 이동으로 옮긴다(제자리). 작물 객체째 옮기므로 결과 행 키 표시(_resultKey)도 따라간다.
+     * 가리킬 하위필지가 없는 꼬리표는 그대로 둔다 — 분할 레코드(subLots: [])의 배정을 지우면 되살릴 수 없다.
+     * 이름·면적·단위가 같은 작물이 이미 그 하위필지에 있으면 넣지 않는다(같은 입력이 두 번 기록된 것).
+     * @returns {number} 상위에서 뺀 작물 수
+     */
+    function migrateParcels(parcels) {
+        let moved = 0;
+        for (const parcel of (Array.isArray(parcels) ? parcels : [])) {
+            if (!parcel || !Array.isArray(parcel.crops) || !Array.isArray(parcel.subLots)) continue;
+            if (!needsMigration([parcel])) continue;
+            const byKey = indexSubLots(parcel.subLots, true);
+            const before = new Map([...byKey].map(([k, lot]) => [k, lot.crops.slice()]));
+            const own = [];
+            for (const crop of parcel.crops) {
+                const target = String(crop?.subLotTarget ?? ALL);
+                const lot = crop && target !== ALL ? byKey.get(target) : null;
+                if (!lot) { own.push(crop); continue; }
+                const { subLotTarget, ...rest } = crop; // eslint-disable-line no-unused-vars
+                const dup = before.get(target).some((c) => c && c.name === rest.name
+                    && String(c.area ?? '') === String(rest.area ?? '') && (c.unit || 'm2') === (rest.unit || 'm2'));
+                if (!dup) lot.crops.push(rest);
+                moved++;
+            }
+            parcel.crops = own;
+        }
+        return moved;
+    }
+
     window.SubLotIdentity = {
         ALL, keyOf, buildOptions, canAdd, resolveTarget, resolveForEdit, canJudge, labelOf,
-        normalizeParcels, indexSubLots, collectCrops, distributeCrops, hasUsableSubLots
+        normalizeParcels, indexSubLots, collectCrops, distributeCrops, hasUsableSubLots,
+        needsMigration, migrateParcels
     };
 })();

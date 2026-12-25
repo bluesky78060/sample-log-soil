@@ -24,6 +24,8 @@ import '../soil/soil-log-record.js';
 import '../soil/sample-bundle.js';
 // 결과 행 키·비교 후 쓰기 — 접수 화면이 결과를 옮길 때와 같은 함수 (SLS-1-314)
 import '../soil/soil-result-remap.js';
+// 옛 하위필지 배정이 남은 접수를 알아보는 판정 (SLS-1-315 리뷰)
+import '../soil/sublot-identity.js';
 import '../shared/lot-address-parser.js';   // SLS-1-200: 지번 파서 공유 (SIDO_LIST 뒤)
 import '../shared/theme.js';
 import '../shared/tooltip.js';

@@ -384,6 +384,91 @@ class SoilSampleManager extends window.BaseSampleManager {
         });
     }
 
+    async loadYearData(year) {
+        await super.loadYearData(year);
+        await this._migrateLegacySubLots(year);
+    }
+
+    /**
+     * 옛 꼬리표 배정(상위에 남은 `subLotTarget` 작물)을 하위필지로 옮긴다 (SLS-1-315 리뷰).
+     * 결과 행 키가 자리 순서라 수정 저장과 같은 결과 이동(SLS-1-314)을 함께 한다.
+     * 확인창을 띄울 수 없는 자리라, 옮기면 잃는 결과가 있는 접수·결과 저장소를 못 연 경우는 건너뛴다 —
+     * 그 접수는 수정 화면이 열 때 옮기고 저장 때 확인창이 묻는다.
+     * ⚠️ 결과는 이 PC의 저장소만 옮긴다. 다른 PC에 따로 입력한 결과는 수정 저장과 마찬가지로 옮겨지지 않는다.
+     */
+    async _migrateLegacySubLots(year) {
+        const SI = window.SubLotIdentity;
+        const RR = window.SoilResultRemap;
+        if (!SI?.needsMigration || !RR || String(this.selectedYear) !== String(year)) return;
+        if (this.editingLogId || this.editingGroupId) return; // 수정 화면이 옮긴다
+        const pending = this.sampleLogs.filter(l => l && SI.needsMigration(l.parcels));
+        if (pending.length === 0) return;
+
+        const editOf = (log) => {
+            const copy = JSON.parse(JSON.stringify(log));
+            const keys = RR.rowKeySet(log);
+            copy.parcels = copy.parcels.map((p, pi) => ({
+                ...p,
+                crops: RR.tagCrops(p.crops || [], keys, log.id, pi),
+                subLots: RR.tagSubLots(p.subLots, log.id, pi)
+            }));
+            SI.migrateParcels(copy.parcels);
+            return copy;
+        };
+        const olds = pending.map(l => JSON.parse(JSON.stringify(l)));
+        const edits = olds.map(editOf);
+        const stillValid = () => String(this.selectedYear) === String(year) && !this.editingLogId && !this.editingGroupId
+            && pending.every(p => this.sampleLogs.includes(p));
+
+        const { map, store } = await RR.readResults(year);
+        if (!stillValid()) return;
+        if (!map) {
+            (window.logger?.warn || console.warn)('결과 저장소를 열지 못해 옛 하위필지 배정을 옮기지 않았습니다(다음 로드에 다시 시도).');
+            return;
+        }
+        const ok = olds.map((o, i) => i).filter(i => {
+            const p = RR.plan([olds[i]], [edits[i]], map);
+            return p.lost.length === 0 && p.stale.length === 0;
+        });
+        if (ok.length === 0) return;
+        const plan = RR.plan(ok.map(i => olds[i]), ok.map(i => edits[i]), map);
+        if (store === 'idb' && RR.mirrorDiff(year, plan.expected).length > 0) return; // 어느 쪽이 최신인지 물어야 한다
+
+        let undo = null;
+        if (!plan.noop) {
+            if (!RR.beginMove(year)) return;
+            const res = await RR.commit(year, store, plan.expected, plan.patch);
+            if (!res.ok) { RR.endMove(year); return; }
+            const back = RR.inverse(plan.expected, plan.patch);
+            undo = async () => { await RR.commit(year, store, back.expected, back.patch); };
+        }
+        const finish = () => { if (undo) RR.endMove(year); };
+        if (!stillValid()) { if (undo) await undo(); finish(); return; }
+
+        const now = new Date().toISOString();
+        const byId = new Map(ok.map(i => {
+            const log = RR.stripTags(edits[i]);
+            const first = log.parcels[0] || { crops: [] };
+            log.cropsDisplay = (first.crops || []).map(c => c.name).join(', ') || '-';
+            log.area = window.SoilLogRecord.totalAreaM2(first.crops).toString();
+            log.updatedAt = now; // 클라우드의 옛 모양이 병합에서 이기면 다음 로드가 결과를 한 번 더 옮긴다
+            return [log.id, log];
+        }));
+        const before = this.sampleLogs;
+        this.sampleLogs = this.sampleLogs.map(l => byId.get(l.id) || l);
+        this.saveLogs({ fileIfLocalFails: !undo });
+        if (this._localSaveFailed && undo) {
+            this.sampleLogs = before;
+            await undo();
+            finish();
+            return;
+        }
+        finish();
+        this.firebaseSaveRecords([...byId.values()]);
+        this.filterAndRenderLogs();
+        this.log(`옛 하위필지 배정 이관: 접수 ${byId.size}건`);
+    }
+
     // ========================================
     // Override: 렌더링 전 데이터 가공 (flattenLogsForTable)
     // ========================================
@@ -3125,6 +3210,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                 // 작물 없는 대표 지번 행의 결과는 그 지번이 잇는다 (SLS-1-315). 옮길 작물이 그 키를 들고 있으면 주지 않는다
                 const vacantKey = window.SoilResultRemap.mainKey(log.id, pi, 0);
                 if (crops.length === 0 && window.SoilResultRemap.rowKeySet(log).has(vacantKey)) newParcel._vacantResultKey = vacantKey;
+                // 로드 이관을 건너뛴 옛 꼬리표(옮기면 잃는 결과가 있음)는 여기서 옮긴다 — 저장 때 확인창이 묻는다
+                window.SubLotIdentity.migrateParcels([newParcel]);
                 this.parcels.push(newParcel);
                 this.renderParcelCard(newParcel, this.parcels.length);
             });
@@ -3311,6 +3398,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 purpose: R.resolveParcelPurpose ? R.resolveParcelPurpose(parcel.purpose, parcelRepLog) : (parcel.purpose || ''),
                 note: parcel.note || ''
             };
+            window.SubLotIdentity.migrateParcels([newParcel]); // 로드 이관을 건너뛴 옛 꼬리표 (단건 수정과 같다)
             this.parcels.push(newParcel);
             parcelBundleIds.push(logsForParcel.map(l => SB.bundleIdOf(l)).find(Boolean) || '');
             parcelLogIds.push(logsForParcel.map(l => l.id));

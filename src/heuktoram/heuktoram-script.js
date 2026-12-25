@@ -542,6 +542,12 @@ class HeuktoramManager {
         // flat rows 생성
         this.buildFlatRows();
 
+        // 옛 하위필지 배정은 토양 접수 화면이 결과와 함께 옮긴다 — 여기서는 옮기지 않는다(접수를 클라우드에 쓰지 못한다)
+        const legacy = (this.sampleLogs || []).filter(l => window.SubLotIdentity?.needsMigration?.(l?.parcels));
+        if (legacy.length > 0) {
+            window.showToast?.(`하위필지 배정이 아직 옮겨지지 않은 접수 ${legacy.length}건(${legacy.slice(0, 3).map(l => l.receptionNumber).join(', ')}${legacy.length > 3 ? ' 등' : ''})은 상위 지번 행에 나옵니다. 토양 접수 화면을 한 번 열면 하위필지로 옮겨집니다.`, 'warning');
+        }
+
         // 묶음에 나중에 넣은 지번의 빈 칸을 채우고, 값이 갈린 칸은 알린다 (SLS-1-312)
         // IDB 를 못 읽고 LS 사본으로 연 화면은 기준값이 IDB 와 다를 수 있다 — 채우지 않는다.
         // 채운 값은 저장을 건너뛰어도 다음 사용자 저장의 차이에 섞여 들어간다.

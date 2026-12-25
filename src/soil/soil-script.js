@@ -2387,11 +2387,11 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     confirmCropArea() {
-        const validCrops = this.tempCropAreas.filter(c => c.name.trim() && c.area).map((crop, idx) => {
+        // 단위는 창의 줄 번호로 읽는다 — 거른 뒤의 번호로 읽으면 앞의 빈 줄 단위가 뒤 작물에 붙는다
+        const validCrops = this.tempCropAreas.map((crop, idx) => {
             const unitToggle = document.getElementById(`area-unit-modal-${idx}`);
-            const unit = unitToggle ? unitToggle.dataset.unit : 'm2';
-            return { ...crop, unit: unit };
-        });
+            return { ...crop, unit: unitToggle ? unitToggle.dataset.unit : (crop.unit || 'm2') };
+        }).filter(c => (c.name || '').trim() && c.area);
 
         if (this.currentSubLotParcelId && this.currentSubLotIndex !== null) {
             const parcel = this.parcels.find(p => p.id === this.currentSubLotParcelId);

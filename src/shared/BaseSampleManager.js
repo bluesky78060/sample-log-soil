@@ -473,6 +473,9 @@ class BaseSampleManager {
     async loadYearData(year) {
         this.listViewStale = true;  // PER-5
         this.log(`📅 ${year}년 데이터 로드 시작`);
+        // 연도를 빠르게 바꾸면 앞 연도 읽기가 늦게 끝나 화면을 덮는다 — 그 자료를 고친 뒤 저장하면 다른 연도 키에 쓴다
+        const token = this._yearLoadToken = (this._yearLoadToken || 0) + 1;
+        const superseded = () => token !== this._yearLoadToken;
 
         try {
             const yearStorageKey = this.getStorageKey(year);
@@ -492,6 +495,7 @@ class BaseSampleManager {
                         fromCache = cacheEntry.fromCache === true;  // 캐시된 응답의 원래 신뢰도 보존
                     } else {
                         const res = await this.loadFromFirebase(year);
+                        if (superseded()) return;
                         firebaseLogs = res.data;
                         fromCache = res.fromCache === true;
                     }
@@ -552,6 +556,7 @@ class BaseSampleManager {
                         this.sampleLogs = this.safeParseArray(yearStorageKey);
                     }
                 } catch (error) {
+                    if (superseded()) return;
                     (window.logger?.error || console.error)('Firebase 로드 실패:', error);
                     // Firebase 로드 실패 시 localStorage 폴백
                     this.sampleLogs = this.safeParseArray(yearStorageKey);
@@ -593,6 +598,7 @@ class BaseSampleManager {
             // FileAPI 경로 업데이트
             if (this.FileAPI) {
                 await this.FileAPI.updateAutoSavePath(year);
+                if (superseded()) return;
             }
 
             // 자동 저장 트리거

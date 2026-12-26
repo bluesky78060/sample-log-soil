@@ -1,4 +1,5 @@
 import '../shared/frame-guard.js'; // 클릭재킹 자기방어 (SLS-1-132)
+import '../shared/dompurify-global.js'; // window.DOMPurify — 반드시 다른 shared 모듈보다 먼저 (SLS-1-320)
 // npm packages
 import * as XLSX from 'xlsx-js-style';
 // 외부 엑셀 읽기 전용 보안 패치판 (SheetJS 0.20.x) — xlsx-js-style(0.18 기반)의

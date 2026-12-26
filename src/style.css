@@ -6666,14 +6666,10 @@ select {
     background: rgba(41, 37, 36, 0.98);
 }
 
-[data-theme="dark"] .postcode-container {
-    background: #ffffff;
-    border-radius: 8px;
-    overflow: hidden;
-}
-
+/* 흰 바탕 강제는 옛 Kakao iframe 시절 잔재 — 자체 UI의 밝은 글자가 묻힌다(SLS-1-322) */
+[data-theme="dark"] .postcode-container,
 [data-theme="dark"] #daumPostcodeContainer {
-    background: #ffffff;
+    background: transparent;
     border-radius: 8px;
 }
 

@@ -1,4 +1,5 @@
 import './shared/frame-guard.js'; // 클릭재킹 자기방어 (SLS-1-132)
+import './shared/dompurify-global.js'; // window.DOMPurify — 반드시 다른 shared 모듈보다 먼저 (SLS-1-320)
 // Shared modules (메인 페이지에서 필요한 것만)
 import './shared/logger.js';
 import './shared/network-config.js';

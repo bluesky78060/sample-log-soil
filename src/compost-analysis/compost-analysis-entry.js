@@ -1,5 +1,6 @@
 // 프레임 삽입 방어 (soil 저장소 전 진입점 공통 — 반드시 최상단)
 import '../shared/frame-guard.js';
+import '../shared/dompurify-global.js'; // window.DOMPurify — 반드시 다른 shared 모듈보다 먼저 (SLS-1-320)
 
 // npm packages
 import * as XLSX from 'xlsx-js-style';

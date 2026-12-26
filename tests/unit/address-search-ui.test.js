@@ -100,3 +100,61 @@ describe('검색이 끝나기 전에 다른 검색을 시작하면', () => {
         expect(mgr.container.querySelector('.juso-search-status').textContent).toBe('검색 중...');
     });
 });
+
+async function mountPending() {
+    document.body.innerHTML = '<div id="m" class="hidden"><div id="c"></div></div>';
+    const calls = [];
+    window.JusoService = { search: vi.fn((kw, o) => new Promise((res) => { calls.push({ kw, page: o.page, res }); })) };
+    window.electronAPI = { jusoSearch: () => {} };
+    vi.resetModules();
+    await import('../../src/shared/address.js');
+    const mgr = new window.AddressManager({ container: document.getElementById('c'), modal: document.getElementById('m') });
+    return { mgr, calls };
+}
+
+describe('닫은 직후 다시 열기', () => {
+    it('100ms 초기화가 열린 모달의 내용을 지우지 않는다', async () => {
+        vi.useFakeTimers();
+        try {
+            const { mgr, calls } = await mountPending();
+            mgr.openSearch();
+            mgr.closeModal();
+            mgr.openSearch();
+            mgr.container.querySelector('.juso-search-input').value = '봉화읍 내성로';
+            mgr.container.querySelector('.juso-search-btn').click();
+            vi.advanceTimersByTime(500);
+            expect(document.getElementById('c').querySelector('.juso-search-input')).not.toBeNull();
+            expect(mgr.container.isConnected).toBe(true);
+            expect(mgr.container.querySelector('.juso-search-status').textContent).toBe('검색 중...');
+            expect(calls).toHaveLength(1);
+        } finally { vi.useRealTimers(); }
+    });
+});
+
+describe('같은 검색 연타', () => {
+    it('진행 중인 같은 검색어·페이지는 다시 보내지 않고 앞선 응답이 반영된다', async () => {
+        const { mgr, calls } = await mountPending();
+        mgr._renderSearchUI();
+        const btn = mgr.container.querySelector('.juso-search-btn');
+        mgr.container.querySelector('.juso-search-input').value = '봉화읍 내성로';
+        btn.click(); btn.click(); btn.click();
+        expect(calls).toHaveLength(1);
+        calls[0].res({ ok: true, items: [{ roadAddr: '내성로 주소', jibunAddr: '', zipNo: '1' }], total: 1 });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(mgr.container.querySelector('.juso-search-results').textContent).toContain('내성로 주소');
+    });
+
+    it('끝난 뒤 같은 검색은 다시 보낼 수 있고, 검색어가 다르면 중복이 아니다', async () => {
+        const { mgr, calls } = await mountPending();
+        mgr._renderSearchUI();
+        const input = mgr.container.querySelector('.juso-search-input');
+        const btn = mgr.container.querySelector('.juso-search-btn');
+        input.value = 'A'; btn.click();
+        calls[0].res({ ok: true, items: [], total: 0 });
+        await new Promise((r) => setTimeout(r, 0));
+        btn.click();
+        expect(calls).toHaveLength(2);
+        input.value = 'B'; btn.click();
+        expect(calls).toHaveLength(3);
+    });
+});

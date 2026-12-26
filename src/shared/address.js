@@ -41,6 +41,8 @@ class AddressManager {
         this._total = 0;
         this._items = [];
         this._reqSeq = 0;
+        this._inflight = null;
+        this._resetTimer = null;
         this._uiReady = false;
 
         this.init();
@@ -91,6 +93,9 @@ class AddressManager {
             alert('juso 주소 검색은 데스크톱(Electron) 환경에서만 사용 가능합니다.');
             return;
         }
+
+        // 닫은 뒤 100ms 초기화가 아직 안 돌았으면 지금 끝낸다 — 열린 모달을 나중에 지우지 못하게
+        if (this._resetTimer) this._resetNow();
 
         if (this.modal) {
             this.modal.classList.remove('hidden');
@@ -191,6 +196,9 @@ class AddressManager {
      * 실제 검색 실행 (JusoService 호출 + 렌더링)
      */
     async _runSearch() {
+        // 같은 검색어·페이지가 이미 진행 중이면 새로 보내지 않는다 — 연타가 초당 호출 제한에 걸린다
+        const key = `${this._page}|${this._lastKeyword}`;
+        if (this._inflight === key) return;
         const statusEl = this.container.querySelector('.juso-search-status');
         const resultsEl = this.container.querySelector('.juso-search-results');
         const prevBtn = this.container.querySelector('.juso-page-prev');
@@ -200,6 +208,7 @@ class AddressManager {
         // 최신 요청만 반영한다. 검색 중 예시·Enter·페이지 이동이 상태를 바꿔도 늦게 온 이전 응답은 버린다(SLS-1-322).
         const seq = ++this._reqSeq;
         const stale = () => seq !== this._reqSeq;
+        this._inflight = key;
         statusEl.textContent = '검색 중...';
         resultsEl.innerHTML = '';
         prevBtn.disabled = true;
@@ -234,6 +243,8 @@ class AddressManager {
         } catch (err) {
             if (stale()) return;
             statusEl.textContent = `오류: ${err?.message || '알 수 없는 오류'}`;
+        } finally {
+            if (!stale()) this._inflight = null;
         }
     }
 
@@ -321,19 +332,25 @@ class AddressManager {
      */
     closeModal() {
         this._reqSeq++;
+        this._inflight = null;
         if (this.modal) {
             this.modal.classList.add('hidden');
         }
-        setTimeout(() => {
-            if (this.container) {
-                this.container.innerHTML = '';
-            }
-            this._uiReady = false;
-            this._items = [];
-            this._page = 1;
-            this._total = 0;
-            this._lastKeyword = '';
-        }, 100);
+        if (this._resetTimer) clearTimeout(this._resetTimer);
+        this._resetTimer = setTimeout(() => this._resetNow(), 100);
+    }
+
+    _resetNow() {
+        clearTimeout(this._resetTimer);
+        this._resetTimer = null;
+        if (this.container) {
+            this.container.innerHTML = '';
+        }
+        this._uiReady = false;
+        this._items = [];
+        this._page = 1;
+        this._total = 0;
+        this._lastKeyword = '';
     }
 
     /**

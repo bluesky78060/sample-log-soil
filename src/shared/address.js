@@ -40,7 +40,7 @@ class AddressManager {
         this._lastKeyword = '';
         this._total = 0;
         this._items = [];
-        this._searching = false;
+        this._reqSeq = 0;
         this._uiReady = false;
 
         this.init();
@@ -191,17 +191,15 @@ class AddressManager {
      * 실제 검색 실행 (JusoService 호출 + 렌더링)
      */
     async _runSearch() {
-        if (this._searching) return;
         const statusEl = this.container.querySelector('.juso-search-status');
         const resultsEl = this.container.querySelector('.juso-search-results');
         const prevBtn = this.container.querySelector('.juso-page-prev');
         const nextBtn = this.container.querySelector('.juso-page-next');
         const infoEl = this.container.querySelector('.juso-page-info');
-        // SAMPL-1-47 M-6: 검색 중 버튼 비활성화 (입력 무시 시각화)
-        const searchBtn = this.container.querySelector('.juso-search-btn');
 
-        this._searching = true;
-        if (searchBtn) searchBtn.disabled = true;
+        // 최신 요청만 반영한다. 검색 중 예시·Enter·페이지 이동이 상태를 바꿔도 늦게 온 이전 응답은 버린다(SLS-1-322).
+        const seq = ++this._reqSeq;
+        const stale = () => seq !== this._reqSeq;
         statusEl.textContent = '검색 중...';
         resultsEl.innerHTML = '';
         prevBtn.disabled = true;
@@ -212,6 +210,7 @@ class AddressManager {
                 page: this._page,
                 size: this._pageSize
             });
+            if (stale()) return;
             if (!r.ok) {
                 statusEl.textContent = `오류: ${r.error || '검색 실패'}`;
                 infoEl.textContent = '0 건';
@@ -233,10 +232,8 @@ class AddressManager {
             prevBtn.disabled = this._page <= 1;
             nextBtn.disabled = this._page >= maxPage;
         } catch (err) {
+            if (stale()) return;
             statusEl.textContent = `오류: ${err?.message || '알 수 없는 오류'}`;
-        } finally {
-            this._searching = false;
-            if (searchBtn) searchBtn.disabled = false;
         }
     }
 
@@ -323,6 +320,7 @@ class AddressManager {
      * 모달 닫기
      */
     closeModal() {
+        this._reqSeq++;
         if (this.modal) {
             this.modal.classList.add('hidden');
         }

@@ -55,3 +55,48 @@ describe('다크 모드 주소 검색 컨테이너', () => {
         for (const r of dark) expect(r).not.toMatch(/background:\s*(#fff\b|#ffffff|white)/i);
     });
 });
+
+describe('검색이 끝나기 전에 다른 검색을 시작하면', () => {
+    it('늦게 온 이전 응답은 버리고 마지막 검색만 반영한다', async () => {
+        document.body.innerHTML = '<div id="c"></div>';
+        const pending = {};
+        window.JusoService = {
+            search: vi.fn((kw) => new Promise((res) => { pending[kw] = res; }))
+        };
+        window.electronAPI = { jusoSearch: () => {} };
+        vi.resetModules();
+        await import('../../src/shared/address.js');
+        const mgr = new window.AddressManager({ container: document.getElementById('c') });
+        mgr._renderSearchUI();
+        const ex = mgr.container.querySelectorAll('.juso-example');
+        ex[0].click(); // 봉화읍 내성로 — 응답 대기
+        ex[1].click(); // 봉화군 삼계리 — 응답 대기
+        const item = (road) => ({ roadAddr: road, jibunAddr: '', zipNo: '1' });
+        pending['봉화군 삼계리']({ ok: true, items: [item('삼계리 주소')], total: 1 });
+        await new Promise((r) => setTimeout(r, 0));
+        pending['봉화읍 내성로']({ ok: true, items: [item('내성로 주소')], total: 99 });
+        await new Promise((r) => setTimeout(r, 0));
+        const text = mgr.container.querySelector('.juso-search-results').textContent;
+        expect(text).toContain('삼계리 주소');
+        expect(text).not.toContain('내성로 주소');
+        expect(mgr._total).toBe(1);
+        expect(mgr._lastKeyword).toBe('봉화군 삼계리');
+    });
+
+    it('이전 응답이 나중에 와도 상태 문구를 덮지 않는다(검색 중 → 이전 응답 도착)', async () => {
+        document.body.innerHTML = '<div id="c"></div>';
+        const pending = {};
+        window.JusoService = { search: vi.fn((kw) => new Promise((res) => { pending[kw] = res; })) };
+        window.electronAPI = { jusoSearch: () => {} };
+        vi.resetModules();
+        await import('../../src/shared/address.js');
+        const mgr = new window.AddressManager({ container: document.getElementById('c') });
+        mgr._renderSearchUI();
+        const ex = mgr.container.querySelectorAll('.juso-example');
+        ex[0].click();
+        ex[2].click();
+        pending['봉화읍 내성로']({ ok: true, items: [], total: 0 });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(mgr.container.querySelector('.juso-search-status').textContent).toBe('검색 중...');
+    });
+});

@@ -608,13 +608,44 @@
                  이미 저장된 자료를 사용자가 직접 확인해야 하고, 그 값이 흙토람·공익직불제
                  제출 파일의 주소 칸으로 나가기 때문이다. 나머지는 개선이라 붙이지 않는다. -->
             <!-- v1.14.11 -->
-            <!-- v1.16.0 -->
+                        <!-- v1.16.1 -->
+            <!-- data-popup 미부착: 설정 화면의 배치 수정과 내부 연결 보강이라 사용자가 조치할 것이 없다. -->
+            <div class="version-entry">
+                <div class="version-dot latest"></div>
+                <div class="version-card">
+                    <div class="version-card-header">
+                        <div>
+                            <div class="version-meta">
+                                <span class="version-number">v1.16.1</span>
+                                <span class="version-date">2026-12-26</span>
+                            </div>
+                            <div class="version-title">🔧 설정 「하위필지 접수」 배치를 바로잡고 안전 처리 연결을 보강했습니다</div>
+                        </div>
+                        <div class="badge-row">
+                            <span class="badge badge-latest">★ 최신</span>
+                        </div>
+                    </div>
+                    <ul class="change-list">
+                        <li>설정의 「하위필지 접수」 체크박스가 입력칸처럼 전체 너비로 늘어나 라벨이 오른쪽으로 밀리던 배치를 고쳤습니다. 기능은 그대로입니다.</li>
+                        <li>첫 화면·흙토람·퇴비 분석 화면에 안전 처리 라이브러리(DOMPurify)가 연결되지 않은 채 빌드되던 것을 연결했습니다.
+                            이 세 화면에서 눈에 보이던 증상은 확인되지 않았습니다.</li>
+                        <li>v1.16.0에서 알린 한계는 그대로입니다. <strong>이전 버전에서 이미 다른 작물로 밀려난 검정결과는 자동으로 되돌아오지 않습니다.</strong>
+                            검정결과는 이 PC에만 저장되므로 옛 하위필지 배정을 옮길 때도 이 PC의 결과만 옮겨집니다.
+                            접수대장 엑셀을 다시 가져올 때 작물별 면적과 평 단위는 되살아나지 않습니다.
+                            예전에 나뉘어 저장된 하위필지 접수를 여러 필지 「수정」으로 저장하면 접수 1건으로 합쳐지고 번호가 다시 매겨집니다.
+                            <strong>토양 접수 화면을 두 창에 열어 두고 양쪽에서 접수를 고치지 마세요.</strong> 저장할 때 다른 창의 최신 내용과 비교하지 않아,
+                            나중에 저장한 창이 먼저 저장한 창의 변경을 덮을 수 있습니다.</li>
+                    </ul>
+                </div>
+            </div>
+
+<!-- v1.16.0 -->
             <!-- data-popup: 옛 하위필지 배정 이관 항목에만 붙인다 (SLS-1-315).
                  사용자가 아무것도 하지 않아도 토양 화면을 열면 저장된 접수와 검정결과가 옮겨져 목록이 달라진다.
                  흙토람 번호는 화면 표시만 바뀐다 — 내보내기 H열(기본 번호)·결과 가져오기(첫 행만 맞춤)는 그대로라 붙이지 않는다.
                  설정은 기본 꺼짐이라 켜기 전에는 입력 화면이 그대로다. -->
             <div class="version-entry">
-                <div class="version-dot latest"></div>
+                <div class="version-dot"></div>
                 <div class="version-card">
                     <div class="version-card-header">
                         <div>
@@ -623,9 +654,6 @@
                                 <span class="version-date">2026-12-25</span>
                             </div>
                             <div class="version-title">🧩 하위필지 접수를 설정에서 켤 수 있고, 하위필지 문제를 고쳤습니다</div>
-                        </div>
-                        <div class="badge-row">
-                            <span class="badge badge-latest">★ 최신</span>
                         </div>
                     </div>
                     <ul class="change-list">

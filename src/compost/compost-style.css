@@ -1263,7 +1263,7 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
 [data-theme="dark"] .compost-page #addressModal .postcode-container,
 [data-theme="dark"] .compost-navbar ~ #addressModal #daumPostcodeContainer,
 [data-theme="dark"] .compost-page #addressModal #daumPostcodeContainer {
-    background: #ffffff !important;
+    background: transparent !important;
     border-radius: 8px !important;
     overflow: hidden !important;
     border: 2px solid rgba(217, 119, 6, 0.5) !important;

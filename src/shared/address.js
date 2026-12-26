@@ -10,6 +10,9 @@
  * 입력 단어로 juso API를 호출해 도로명/지번 주소를 검색하고,
  * 선택 시 우편번호/도로명 주소 필드를 채운 뒤 모달을 닫는다.
  */
+// 안내 예시 — 눌러서 검색되므로 실제로 결과가 나오는 말만 둔다(「봉화읍 봉성로」는 0건이었다).
+const JUSO_EXAMPLES = ['봉화읍 내성로', '봉화군 삼계리', '봉화초등학교'];
+
 class AddressManager {
     /**
      * @param {Object} options - 옵션
@@ -116,7 +119,7 @@ class AddressManager {
                         autocomplete="off" maxlength="80">
                     <button type="button" class="juso-search-btn">검색</button>
                 </div>
-                <div class="juso-search-hint">예: <em>○○로 12</em>, <em>○○읍 ○○리</em>, <em>○○초등학교</em></div>
+                <div class="juso-search-hint">예: ${JUSO_EXAMPLES.map((q) => `<button type="button" class="juso-example" data-q="${q}">${q}</button>`).join(', ')}</div>
                 <div class="juso-search-status" aria-live="polite"></div>
                 <ul class="juso-search-results"></ul>
                 <div class="juso-search-pager">
@@ -142,6 +145,12 @@ class AddressManager {
         };
 
         btn.addEventListener('click', () => doSearch(1));
+        this.container.querySelector('.juso-search-hint').addEventListener('click', (e) => {
+            const ex = e.target.closest('.juso-example');
+            if (!ex) return;
+            input.value = ex.dataset.q;
+            doSearch(1);
+        });
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -382,7 +391,9 @@ class AddressManager {
         .juso-search-btn { padding: 8px 14px; background: #2563eb; color: #fff; border: 0; border-radius: 6px; cursor: pointer; font-weight: 500; }
         .juso-search-btn:hover { background: #1d4ed8; }
         .juso-search-hint { font-size: 12px; color: #6b7280; }
-        .juso-search-hint em { font-style: normal; color: #2563eb; }
+        .juso-example { padding: 0; margin: 0; background: none; border: 0; font: inherit; color: #2563eb; cursor: pointer; text-decoration: underline; }
+        .juso-example:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; border-radius: 2px; }
+        [data-theme="dark"] .juso-example { color: #60a5fa; }
         .juso-search-status { min-height: 18px; font-size: 12px; color: #6b7280; }
         .juso-search-results { list-style: none; padding: 0; margin: 0; max-height: 360px; overflow-y: auto; border: 1px solid #e5e7eb; border-radius: 6px; }
         .juso-search-results:empty { border: 0; }

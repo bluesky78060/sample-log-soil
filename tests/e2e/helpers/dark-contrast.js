@@ -5,6 +5,7 @@
 //   - 배경은 부모를 타고 올라가며 반투명을 합성하고, 그라데이션은 가장 나쁜 정지점을 쓴다.
 //   - 맨 위에 보이지 않는 것(모달에 가린 것)·투명 글자(그라데이션 클립)·이모지는 뺀다.
 //   - 기준: 글자 4.5, 큰 글자 3, 아이콘 3, 비활성 2.
+//   - `symbolsOnly: true`는 기호만 있는 글자(✓ ✕)를 따로 잰다 — 일반 검사는 이모지와 같이 건너뛴다.
 //   - `light: true`는 반대편을 본다 — 다크인데 **밝은 면**(휘도 0.45 초과)이 남아 있는 곳.
 //
 // ⚠️ `page.evaluate`로 직렬화되므로 이 함수는 **바깥 변수를 쓸 수 없다**.
@@ -102,6 +103,26 @@ function scanFn(opts) {
       out.push({ sel: sel(el), kind, text: (text || '').trim().slice(0, 40), ratio: +worst.toFixed(2), min, fg: hex(worstBg.fg), bg: hex(worstBg.bg), hasImage, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] });
     }
   };
+  // 기호만 있는 글자(✓ ✕ ▼ 등)는 아래 일반 검사가 건너뛴다(이모지 그림은 color를 안 따르므로).
+  // 글자 모양 기호는 color를 따르므로 따로 잰다 — **모두** 돌려주고(통과한 것 포함) 기준은 호출한 쪽이 단언한다.
+  // 기준: 기호는 아이콘과 같이 3:1. 이모지(그림)는 뺀다.
+  if (opts.symbolsOnly) {
+    const res = [];
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      if (!visible(el)) continue;
+      let own = '';
+      for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent.trim()) own += n.textContent.trim();
+      if (!own || !/^[\s\p{Extended_Pictographic}\p{S}\u25BC\u2715\u2716\uFE0F]+$/u.test(own)) continue;
+      if (/\p{Emoji_Presentation}|\uFE0F/u.test(own)) continue;
+      const fg0 = parse(getComputedStyle(el).color); if (!fg0) continue;
+      const { cands } = backdrops(el);
+      const op = effOpacity(el);
+      let worst = 99;
+      for (const bg of cands) worst = Math.min(worst, ratio(over({ ...fg0, a: fg0.a * op }, bg), bg));
+      res.push({ sel: sel(el), kind: 'symbol', text: own.slice(0, 10), ratio: +worst.toFixed(2), min: MIN_ICON });
+    }
+    return res;
+  }
   if (opts.light) {
     const res = [];
     for (const el of [root, ...root.querySelectorAll('*')]) {

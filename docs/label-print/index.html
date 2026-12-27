@@ -1053,6 +1053,12 @@
                 background: #5f7767;
             }
 
+            /* 위 `.btn:not(.btn-outline)`(0,3,0)가 뒤에 와서 원래 `.btn:hover`(0,3,0)를 덮었다 — hover를 다시 둔다.
+               더 짙게 해야 흰 글자 4.5:1을 지킨다(원래 #6B7D72는 4.2). */
+            [data-theme="dark"] .btn:not(.btn-outline):hover {
+                background: #56705f;
+            }
+
             [data-theme="dark"] .label-grid-preview .label-cell.start {
                 background: #5f7767;
                 border-color: #5f7767;

@@ -272,7 +272,46 @@ test.describe('다크 모드 대비 — 접수 화면·모달·토스트·드롭
             const marks = await page.locator('#compostAnalysisModal td span[style*="color"]').count();
             expect(marks, `기준 비교 표시가 있어야 잰다(${value})`).toBeGreaterThan(0);
             await expectReadable(page, `compost 검정결과 기준 비교(${value})`, { root: '#compostAnalysisModal' });
+            // ✓·✕는 기호만 있는 글자라 expectReadable이 건너뛴다 — 따로 잰다
+            const symbols = await scanDark(page, { root: '#compostAnalysisModal', symbolsOnly: true });
+            expect(symbols.length, `✓/✕ 기호를 찾아 재야 한다(${value})`).toBeGreaterThanOrEqual(marks);
+            const weak = symbols.filter((x) => x.ratio < x.min);
+            expect(weak, `기호 대비 미달(${value})\n${weak.map((x) => `${x.ratio} ${x.text} ${x.sel}`).join('\n')}`).toEqual([]);
         }
+    });
+
+    test('스캐너 자체: 기호 글자색을 배경색과 같게 바꾸면 기호 검사가 잡는다', async ({ page }) => {
+        await open(page, '/compost/', { wide: true });
+        await toList(page, 'compost');
+        await page.locator('#listView .btn-analysis-open').first().click();
+        await expect(page.locator('#compostAnalysisModal')).toBeVisible();
+        await page.evaluate(() => {
+            document.querySelectorAll('#compostAnalysisModal .ca-result-input').forEach((el) => {
+                el.value = '999999'; el.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        });
+        const root = '#compostAnalysisModal';
+        const before = await scanDark(page, { root, symbolsOnly: true });
+        expect(before.length).toBeGreaterThan(0);
+        expect(before.every((x) => x.ratio >= x.min)).toBe(true);
+        // 기호 글자색을 칸 배경과 같게 — 대비 1:1
+        await page.evaluate(() => {
+            document.querySelectorAll('#compostAnalysisModal td span[style*="color"]').forEach((el) => {
+                let bg = 'rgba(0, 0, 0, 0)';
+                for (let n = el.parentElement; n; n = n.parentElement) {
+                    const c = getComputedStyle(n).backgroundColor;
+                    if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; }
+                }
+                el.style.setProperty('color', bg, 'important');
+            });
+        });
+        const after = await scanDark(page, { root, symbolsOnly: true });
+        const weak = after.filter((x) => x.ratio < x.min);
+        expect(weak.length, '글자색=배경색인데 기호 검사가 못 잡는다').toBeGreaterThan(0);
+        expect(Math.min(...weak.map((x) => x.ratio))).toBeLessThan(1.5);
+        // 일반 검사는 기호를 건너뛰므로 이 상태를 못 잡는다 — 그래서 기호 검사가 따로 있다
+        const general = await scanDark(page, { root });
+        expect(general.filter((x) => /[✓✕]/.test(x.text))).toEqual([]);
     });
 
     test('soil: 작물 검색 모달(결과 목록·선택된 행)', async ({ page }) => {
@@ -422,6 +461,29 @@ test.describe('다크 모드 대비 — 그 밖의 화면', () => {
         await page.waitForSelector('#labelDataTable th');
         await page.waitForSelector('#labelFieldMapping .field-mapping');
         await expectReadable(page, '라벨 미리보기·필드 매핑');
+    });
+
+    test('라벨 인쇄: 채운 버튼(라벨 생성·인쇄)에 마우스를 올리면 배경이 바뀐다', async ({ page }) => {
+        // 화면 보정(.btn:not(.btn-outline))이 원래 hover 규칙을 덮어 hover가 죽은 적이 있다
+        await open(page, '/label-print/', { seed: false, wide: true });
+        await page.setInputFiles('#labelFile', require('node:path').join(__dirname, 'fixtures', 'label-synthetic.xlsx'));
+        await page.waitForSelector('#btnGenerateLabels');
+        // 생성 버튼을 누르면 모달이 덮으므로, 미리보기 카드만 펼쳐서 둘 다 마우스를 올려 본다
+        await page.evaluate(() => document.getElementById('labelPreview').classList.remove('hidden'));
+        await expect(page.locator('#btnPrintLabels')).toBeVisible();
+        for (const id of ['#btnGenerateLabels', '#btnPrintLabels']) {
+            const btn = page.locator(id);
+            await btn.evaluate((e) => e.scrollIntoView({ block: 'center' }));   // 움직이는 요소라 hover() 대신 좌표로 올린다
+            await page.mouse.move(0, 0);
+            await page.waitForTimeout(100);
+            const rest = await btn.evaluate((e) => getComputedStyle(e).backgroundColor);
+            const box = await btn.boundingBox();
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.waitForTimeout(150);
+            const hover = await btn.evaluate((e) => getComputedStyle(e).backgroundColor);
+            expect(hover, `${id} hover 배경이 그대로다`).not.toBe(rest);
+            expect(hover, `${id} hover 배경은 흰 글자 4.5:1을 받쳐야 한다`).toBe('rgb(86, 112, 95)');
+        }
     });
 
     test('흙토람: 목록과 결과 가져오기 창', async ({ page }) => {

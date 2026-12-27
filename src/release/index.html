@@ -466,7 +466,7 @@
         }
 
         [data-theme="dark"] .header .subtitle {
-            color: #cbd5e1;
+            color: #94a3b8;
         }
 
         [data-theme="dark"] .version-dot {
@@ -496,7 +496,7 @@
         }
 
         [data-theme="dark"] .version-date {
-            color: #94a3b8;
+            color: #64748b;
         }
 
         [data-theme="dark"] .badge-latest {
@@ -553,18 +553,13 @@
             color: #e2e8f0;
         }
 
-        /* SLS-1-323: 하늘색 바탕(#3b82f6)의 흰 글자는 3.7:1 — 어두운 쪽 끝색만 쓴다 */
-        [data-theme="dark"] .close-btn {
-            background: #2563eb;
-        }
-
         [data-theme="dark"] .footer-note {
-            color: #cbd5e1;
+            color: #64748b;
             border-top-color: rgba(148, 163, 184, 0.1);
         }
 
         [data-theme="dark"] .version-card .toggle-btn {
-            color: #94a3b8;
+            color: #64748b;
         }
 
         [data-theme="dark"] .version-card .toggle-btn:hover {
@@ -577,6 +572,24 @@
                 animation-duration: 0.01ms !important;
                 animation-iteration-count: 1 !important;
                 transition-duration: 0.01ms !important;
+            }
+        }
+
+        /* SLS-1-323: 다크 대비 보정 — 화면 전용. 인쇄에서도 [data-theme="dark"]가 유지되므로 밖에 두면
+           출력 색이 달라진다. 하늘색 바탕(#3b82f6)의 흰 글자는 3.7:1 — 어두운 쪽 끝색만 쓴다. */
+        @media screen {
+            [data-theme="dark"] .header .subtitle,
+            [data-theme="dark"] .footer-note {
+                color: #cbd5e1;
+            }
+
+            [data-theme="dark"] .version-date,
+            [data-theme="dark"] .version-card .toggle-btn {
+                color: #94a3b8;
+            }
+
+            [data-theme="dark"] .close-btn {
+                background: #2563eb;
             }
         }
     </style>

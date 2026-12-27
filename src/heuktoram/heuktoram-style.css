@@ -646,12 +646,15 @@
     color: var(--soil-primary-dark, #15803d);
 }
 
-/* SLS-1-323: 다크 모드 대비 보정 — 보라 #8B5CF6 위의 흰 글자는 4.2:1 */
-[data-theme="dark"] .export-btn {
-    background: #7c3aed !important;
-}
+/* 인쇄물 색은 바꾸지 않는다: 인쇄에서도 [data-theme="dark"]가 유지돼 밖에 두면 출력이 달라진다. */
+@media screen {
+    /* SLS-1-323: 다크 모드 대비 보정 — 보라 #8B5CF6 위의 흰 글자는 4.2:1 */
+    [data-theme="dark"] .export-btn {
+        background: #7c3aed !important;
+    }
 
-[data-theme="dark"] .heuktoram-info-bar .record-count {
-    background: #7c3aed;
-    color: #fff;
+    [data-theme="dark"] .heuktoram-info-bar .record-count {
+        background: #7c3aed;
+        color: #fff;
+    }
 }

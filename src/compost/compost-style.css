@@ -1094,7 +1094,7 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
 [data-theme="dark"] .compost-navbar ~ .main-content input[type="number"]::placeholder,
 [data-theme="dark"] .compost-navbar ~ .main-content input[type="tel"]::placeholder,
 [data-theme="dark"] .compost-navbar ~ .main-content input[type="email"]::placeholder {
-    color: rgba(252, 211, 77, 0.75) !important;
+    color: rgba(252, 211, 77, 0.5) !important;
 }
 
 [data-theme="dark"] .compost-navbar ~ .main-content input[type="text"]:focus,
@@ -1114,7 +1114,7 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
 }
 
 [data-theme="dark"] .compost-navbar ~ .main-content textarea::placeholder {
-    color: rgba(252, 211, 77, 0.75) !important;
+    color: rgba(252, 211, 77, 0.5) !important;
 }
 
 [data-theme="dark"] .compost-navbar ~ .main-content textarea:focus {
@@ -1414,7 +1414,7 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
 }
 
 [data-theme="dark"] .moisture-input::placeholder {
-    color: rgba(252, 211, 77, 0.75);
+    color: rgba(252, 211, 77, 0.5);
 }
 
 /* 다크 모드 판정 버튼 */
@@ -1857,18 +1857,8 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
     background: #1C1917;
 }
 
-/* 🚨 soil-style.css와 같은 이유 — 고정 칸은 불투명이어야 하고, 완료 행은 라이트 규칙이
-   다크 기본을 이겨 고정 칸만 밝아졌다(대비 1.05). */
 [data-theme="dark"] .data-table tbody tr:hover td.sticky-col {
-    background-color: #1f2a21;
-}
-
-[data-theme="dark"] .data-table tbody tr.row-completed td.sticky-col {
-    background: #212d22;
-}
-
-[data-theme="dark"] .data-table tbody tr.row-completed:hover td.sticky-col {
-    background: #25402c;
+    background-color: rgba(34, 197, 94, 0.08);
 }
 
 [data-theme="dark"] .data-table .col-name {
@@ -1939,97 +1929,139 @@ div.animal-type-options label.checkbox-card.small div.checkbox-content {
 }
 
 /* ========================================================================
-   다크 모드 대비 보정 (SLS-1-323) — 공통 보정은 style.css 끝에 있다
+   다크 모드 대비 보정 (SLS-1-323) — 화면 전용(@media screen) — 공통 보정은 style.css 끝에 있다
    ======================================================================== */
-[data-theme="dark"] .animal-type-badge.cow {
-    background: rgba(245, 158, 11, 0.18);
-    color: #fcd34d;
-}
+/* 인쇄물 색은 바꾸지 않는다: 인쇄에서도 [data-theme="dark"]가 유지돼 여기를 밖에 두면 출력이 달라진다. */
+@media screen {
 
-[data-theme="dark"] .animal-type-badge.pig {
-    background: rgba(236, 72, 153, 0.18);
-    color: #f9a8d4;
-}
+    /* 🚨 soil-style.css와 같은 이유 — 고정 칸은 불투명이어야 하고, 완료 행은 라이트 규칙이
+       다크 기본을 이겨 고정 칸만 밝아졌다(대비 1.05). */
+    [data-theme="dark"] .data-table tbody tr:hover td.sticky-col {
+        background-color: #1f2a21;
+    }
 
-[data-theme="dark"] .animal-type-badge.chicken {
-    background: rgba(248, 113, 113, 0.18);
-    color: #fca5a5;
-}
+    [data-theme="dark"] .data-table tbody tr.row-completed td.sticky-col {
+        background: #212d22;
+    }
 
-[data-theme="dark"] .animal-type-badge.other {
-    background: rgba(168, 162, 158, 0.18);
-    color: #d6d3d1;
-}
+    [data-theme="dark"] .data-table tbody tr.row-completed:hover td.sticky-col {
+        background: #25402c;
+    }
 
-[data-theme="dark"] .btn-result.pass {
-    background: rgba(74, 222, 128, 0.15);
-    color: #86efac;
-    border-color: rgba(74, 222, 128, 0.4);
-}
+    /* placeholder는 원래 0.5로는 대비가 모자라 화면에서만 올린다 */
+    [data-theme="dark"] .compost-navbar ~ .main-content input[type="text"]::placeholder,
+    [data-theme="dark"] .compost-navbar ~ .main-content input[type="number"]::placeholder,
+    [data-theme="dark"] .compost-navbar ~ .main-content input[type="tel"]::placeholder,
+    [data-theme="dark"] .compost-navbar ~ .main-content input[type="email"]::placeholder,
+    [data-theme="dark"] .compost-navbar ~ .main-content textarea::placeholder {
+        color: rgba(252, 211, 77, 0.75) !important;
+    }
 
-[data-theme="dark"] .btn-result.fail {
-    background: rgba(248, 113, 113, 0.15);
-    color: #fca5a5;
-    border-color: rgba(248, 113, 113, 0.4);
-}
+    [data-theme="dark"] .moisture-input::placeholder {
+        color: rgba(252, 211, 77, 0.75);
+    }
 
-/* 판정 안 된 버튼의 "-" — 완료 행에서 더 흐려져 읽히지 않았다 */
-[data-theme="dark"] .btn-result {
-    color: #d6d3d1;
-}
+    /* 시료 종류 배지 — 라이트용 연한 바탕이 다크에 그대로 남아 글자 대비가 3.0~4.2였다 */
+    [data-theme="dark"] .sample-type-badge.compost {
+        background: rgba(16, 185, 129, 0.18);
+        color: #6ee7b7;
+    }
 
-[data-theme="dark"] .compost-analysis-body .judgment-chip {
-    color: #a8a29e;
-    border-color: #57534e;
-}
+    [data-theme="dark"] .sample-type-badge.liquid {
+        background: rgba(59, 130, 246, 0.18);
+        color: #93c5fd;
+    }
 
-[data-theme="dark"] .compost-analysis-body .judgment-option input:checked + .judgment-chip {
-    background: #44403c;
-    border-color: #a8a29e;
-    color: #f5f3ef;
-}
+    [data-theme="dark"] .animal-type-badge.cow {
+        background: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+    }
 
-[data-theme="dark"] .ca-animal-badge,
-[data-theme="dark"] .btn-ca-save {
-    background: #15803d !important;
-    color: #fff !important;
-}
+    [data-theme="dark"] .animal-type-badge.pig {
+        background: rgba(236, 72, 153, 0.18);
+        color: #f9a8d4;
+    }
 
-[data-theme="dark"] .import-field label .required {
-    color: #f87171;
-}
+    [data-theme="dark"] .animal-type-badge.chicken {
+        background: rgba(248, 113, 113, 0.18);
+        color: #fca5a5;
+    }
 
-[data-theme="dark"] .toast.success {
-    background: #166534;
-}
+    [data-theme="dark"] .animal-type-badge.other {
+        background: rgba(168, 162, 158, 0.18);
+        color: #d6d3d1;
+    }
 
-/* 페이지 테마 규칙(명시도 0,3,0)이 공통 다크 규칙을 이기므로 같은 접두를 붙인다 (soil-style.css 참고) */
-[data-theme="dark"] .compost-navbar .nav-btn.active,
-[data-theme="dark"] .compost-navbar .action-btn-icon.submit {
-    background: #5f7767;
-}
+    [data-theme="dark"] .btn-result.pass {
+        background: rgba(74, 222, 128, 0.15);
+        color: #86efac;
+        border-color: rgba(74, 222, 128, 0.4);
+    }
 
-[data-theme="dark"] .compost-navbar .action-btn-icon.submit:hover {
-    background: #56705f;
-}
+    [data-theme="dark"] .btn-result.fail {
+        background: rgba(248, 113, 113, 0.15);
+        color: #fca5a5;
+        border-color: rgba(248, 113, 113, 0.4);
+    }
 
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-confirm,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-search-apply,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-search,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-add-small,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-add-row {
-    background: linear-gradient(135deg, #854d0e, #713f12);
-    color: #fff;
-}
+    /* 판정 안 된 버튼의 "-" — 완료 행에서 더 흐려져 읽히지 않았다 */
+    [data-theme="dark"] .btn-result {
+        color: #d6d3d1;
+    }
 
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-confirm:hover,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-search-apply:hover,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-search:hover,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-add-small:hover,
-[data-theme="dark"] .compost-navbar ~ .main-content .btn-add-row:hover {
-    background: linear-gradient(135deg, #713f12, #5c3410);
-}
+    [data-theme="dark"] .compost-analysis-body .judgment-chip {
+        color: #a8a29e;
+        border-color: #57534e;
+    }
 
-[data-theme="dark"] .ca-view-btn {
-    background: #15803d !important;
+    [data-theme="dark"] .compost-analysis-body .judgment-option input:checked + .judgment-chip {
+        background: #44403c;
+        border-color: #a8a29e;
+        color: #f5f3ef;
+    }
+
+    [data-theme="dark"] .ca-animal-badge,
+    [data-theme="dark"] .btn-ca-save {
+        background: #15803d !important;
+        color: #fff !important;
+    }
+
+    [data-theme="dark"] .import-field label .required {
+        color: #f87171;
+    }
+
+    [data-theme="dark"] .toast.success {
+        background: #166534;
+    }
+
+    /* 페이지 테마 규칙(명시도 0,3,0)이 공통 다크 규칙을 이기므로 같은 접두를 붙인다 (soil-style.css 참고) */
+    [data-theme="dark"] .compost-navbar .nav-btn.active,
+    [data-theme="dark"] .compost-navbar .action-btn-icon.submit {
+        background: #5f7767;
+    }
+
+    [data-theme="dark"] .compost-navbar .action-btn-icon.submit:hover {
+        background: #56705f;
+    }
+
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-confirm,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-search-apply,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-search,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-add-small,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-add-row {
+        background: linear-gradient(135deg, #854d0e, #713f12);
+        color: #fff;
+    }
+
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-confirm:hover,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-search-apply:hover,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-search:hover,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-add-small:hover,
+    [data-theme="dark"] .compost-navbar ~ .main-content .btn-add-row:hover {
+        background: linear-gradient(135deg, #713f12, #5c3410);
+    }
+
+    [data-theme="dark"] .ca-view-btn {
+        background: #15803d !important;
+    }
 }

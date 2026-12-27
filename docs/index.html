@@ -742,7 +742,7 @@
         }
 
         [data-theme="dark"] .sample-type-card:hover .card-status.active {
-            background: #5f7767;
+            background: #7C9082;
             color: white;
         }
 
@@ -751,20 +751,7 @@
         }
 
         [data-theme="dark"] .version-info {
-            color: #A8A29E;
-        }
-
-        /* SLS-1-323: 다크 대비 보정 */
-        [data-theme="dark"] .stats-panel-year {
-            color: #9db3a3;
-        }
-
-        [data-theme="dark"] .sync-modal-btn {
-            background: #5f7767;
-        }
-
-        [data-theme="dark"] .whatsnew-more {
-            background: #64748b;
+            color: #57534E;
         }
 
         [data-theme="dark"] .top-bar {
@@ -784,21 +771,17 @@
             box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
         }
 
-        [data-theme="dark"] .sync-status {
-            color: #A8A29E;
-        }
-
         [data-theme="dark"] .sync-btn {
-            background: #5f7767;
+            background: #7C9082;
             box-shadow: 0 2px 8px rgba(124, 144, 130, 0.3);
         }
 
         [data-theme="dark"] .sync-btn:hover {
-            background: #56705f;
+            background: #6B7D72;
         }
 
         [data-theme="dark"] .sync-btn.syncing {
-            background: #4a6354;
+            background: #8FA89C;
             box-shadow: 0 2px 8px rgba(124, 144, 130, 0.3);
         }
 
@@ -1136,6 +1119,43 @@
 
         [data-theme="dark"] .notice-popup-body {
             color: #d4d4d8;
+        }
+
+        /* SLS-1-323: 다크 대비 보정 — 화면 전용. 인쇄에서도 [data-theme="dark"]가 유지되므로
+           밖에 두면 출력 색이 달라진다. 흰 글자를 받치려고 바탕을 짙게(#7C9082는 3.4:1). */
+        @media screen {
+            [data-theme="dark"] .sample-type-card:hover .card-status.active {
+                background: #5f7767;
+            }
+
+            [data-theme="dark"] .version-info,
+            [data-theme="dark"] .sync-status {
+                color: #A8A29E;
+            }
+
+            [data-theme="dark"] .stats-panel-year {
+                color: #9db3a3;
+            }
+
+            [data-theme="dark"] .sync-modal-btn {
+                background: #5f7767;
+            }
+
+            [data-theme="dark"] .whatsnew-more {
+                background: #64748b;
+            }
+
+            [data-theme="dark"] .sync-btn {
+                background: #5f7767;
+            }
+
+            [data-theme="dark"] .sync-btn:hover {
+                background: #56705f;
+            }
+
+            [data-theme="dark"] .sync-btn.syncing {
+                background: #4a6354;
+            }
         }
     </style>
   <script type="module" crossorigin src="./assets/main-DyUwqEIg.js"></script>

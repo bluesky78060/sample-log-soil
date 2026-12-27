@@ -45,6 +45,8 @@ const compostRows = () => [1, 2, 3, 4, 5].map((i) => ({
     id: `c${i}`, receptionNumber: String(i), date: `${YEAR}-04-0${i}`, name: `김농부${i} (가명)`, phoneNumber: `010-1111-000${i}`,
     address: `(36100) 경상북도 봉화군 봉화읍 가나리 3${i}`, farmName: `농장${i}`, isComplete: i === 3,
     lotAddress: `경상북도 봉화군 봉화읍 가나리 3${i}`,
+    // 시료 종류·축종이 있어야 검정결과 모달이 항목(입력칸)을 만들고 목록에 축종 배지가 뜬다
+    sampleType: i % 2 ? '가축분퇴비' : '가축분뇨발효액', animalType: ['cow', 'pig', 'chicken', 'other', 'cow'][i - 1],
 }));
 
 /** 합성 데이터만 — 실제 데이터 폴더·클라우드는 열지 않는다(새 컨텍스트라 localStorage가 비어 있다) */
@@ -216,6 +218,8 @@ test.describe('다크 모드 대비 — 접수 화면·모달·토스트·드롭
                     const m = document.getElementById(i);
                     m.classList.remove('hidden'); m.style.display = 'flex'; m.style.opacity = '1'; m.style.visibility = 'visible';
                 }, id);
+                // 강제로 켠 모달이 실제로 보여야 스캐너가 건너뛰지 않는다(안 보이면 0건으로 '통과'해 버린다)
+                await expect(page.locator(`#${id}`), `#${id}가 보이지 않는다`).toBeVisible();
                 await expectReadable(page, `${kind} #${id}`, { root: `#${id}` });
             });
         }
@@ -247,9 +251,28 @@ test.describe('다크 모드 대비 — 접수 화면·모달·토스트·드롭
     test('compost: 검정결과(부숙도) 모달에 시료가 열린 상태', async ({ page }) => {
         await open(page, '/compost/', { wide: true });
         await toList(page, 'compost');
-        await page.locator('#listView .btn-result').first().click();
-        await page.waitForTimeout(300);
+        // ⚠️ `.btn-result`는 판정(적합/부적합) 토글이지 모달 여는 버튼이 아니다 — 열린 것을 확인하고 잰다
+        await page.locator('#listView .btn-analysis-open').first().click();
+        await expect(page.locator('#compostAnalysisModal')).toBeVisible();
+        await expect(page.locator('#compostAnalysisModal .ca-result-input').first()).toBeVisible();
         await expectReadable(page, 'compost 검정결과 모달', { root: '#compostAnalysisModal' });
+    });
+
+    test('compost: 검정결과 모달의 기준 비교 표시(✓·✕는 JS가 글자색을 인라인으로 박는다)', async ({ page }) => {
+        await open(page, '/compost/', { wide: true });
+        await toList(page, 'compost');
+        await page.locator('#listView .btn-analysis-open').first().click();
+        await expect(page.locator('#compostAnalysisModal')).toBeVisible();
+        for (const value of ['999999', '0.1']) {
+            await page.evaluate((v) => {
+                document.querySelectorAll('#compostAnalysisModal .ca-result-input').forEach((el) => {
+                    el.value = v; el.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            }, value);
+            const marks = await page.locator('#compostAnalysisModal td span[style*="color"]').count();
+            expect(marks, `기준 비교 표시가 있어야 잰다(${value})`).toBeGreaterThan(0);
+            await expectReadable(page, `compost 검정결과 기준 비교(${value})`, { root: '#compostAnalysisModal' });
+        }
     });
 
     test('soil: 작물 검색 모달(결과 목록·선택된 행)', async ({ page }) => {
@@ -340,6 +363,67 @@ test.describe('다크 모드 대비 — 그 밖의 화면', () => {
         await expectReadable(page, '설정');
     });
 
+    // 코드 리뷰(PR #21)가 짚은 회귀: 색만 바꾸는 속성 선택자가 **자기 배경을 인라인으로 가진 요소**까지 잡아
+    // 밝은 바탕에 밝은 글자(1.39:1)가 됐다. 이 상태들은 버튼을 눌러야 생긴다.
+    test('설정: 접수번호 점검 결과(자료 없음·이상 없음·확인 필요)', async ({ page }) => {
+        await open(page, '/settings/', { seed: false });
+        const run = async (rows) => {
+            await page.evaluate((logs) => {
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                    const k = localStorage.key(i);
+                    if (/^soilSampleLogs_\d{4}$/.test(k)) localStorage.removeItem(k);
+                }
+                if (logs) localStorage.setItem(`soilSampleLogs_${new Date().getFullYear()}`, JSON.stringify(logs));
+                document.getElementById('auditReceptionBtn').click();
+            }, rows);
+            await page.waitForSelector('#auditReceptionResult > *');
+        };
+        const dup = (id) => ({ id, receptionNumber: '9', name: `중복${id} (가명)`, landClass1: '농가의뢰', subCategory: '일반농경지', date: `${YEAR}-03-01` });
+        await run(null);
+        await expectReadable(page, '점검: 자료 없음', { root: '#auditReceptionResult' });
+        await run([{ id: 'ok', receptionNumber: '1', name: '정상 (가명)', landClass1: '농가의뢰', subCategory: '일반농경지', date: `${YEAR}-03-01` }]);
+        await expectReadable(page, '점검: 이상 없음', { root: '#auditReceptionResult' });
+        await run([dup('a'), dup('b')]);
+        expect(await page.locator('#auditReceptionResult').textContent()).toContain('확인 필요');
+        await expectReadable(page, '점검: 확인 필요(결과 표 포함)', { root: '#auditReceptionResult' });
+    });
+
+    test('설정: 클라우드 연결 상태 배지(저장됨·연결 중·연결됨·미연결·실패)', async ({ page }) => {
+        await open(page, '/settings/', { seed: false });
+        const badge = '#connectionStatus';
+        // 배지는 숨겨진 인증 파일 카드 안에 있다 — 숨은 채로 재면 스캐너가 건너뛰어 통과해 버린다
+        await page.evaluate(() => {
+            document.getElementById('authFileSection').style.display = '';
+            document.getElementById('manualSettingsContent').style.display = '';
+        });
+        expect(await page.locator(badge).isVisible(), '배지가 보이는 상태에서 재야 한다').toBe(true);
+        await page.evaluate(() => document.getElementById('firebaseForm').dispatchEvent(new Event('submit', { cancelable: true })));
+        await expect(page.locator(badge)).toContainText('저장됨');
+        await expectReadable(page, '연결 배지: 저장됨', { root: badge });
+        const press = async (initialize) => {
+            await page.evaluate((mode) => {
+                window.firebaseConfig.initialize = mode === 'pending' ? () => new Promise(() => {})
+                    : mode === 'ok' ? async () => true : mode === 'no' ? async () => false
+                        : async () => { throw new Error('합성 실패'); };
+                document.getElementById('testConnectionBtn').click();
+            }, initialize);
+        };
+        for (const [mode, text] of [['pending', '연결 중'], ['ok', '연결됨'], ['no', '미연결'], ['throw', '연결 실패']]) {
+            await press(mode);
+            await expect(page.locator(badge)).toContainText(text);
+            await expectReadable(page, `연결 배지: ${text}`, { root: badge });
+        }
+    });
+
+    test('라벨 인쇄: 엑셀을 올린 뒤의 미리보기 표·필드 매핑', async ({ page }) => {
+        // 합성 엑셀(가명 3행) — 실제 자료는 쓰지 않는다
+        await open(page, '/label-print/', { seed: false, wide: true });
+        await page.setInputFiles('#labelFile', require('node:path').join(__dirname, 'fixtures', 'label-synthetic.xlsx'));
+        await page.waitForSelector('#labelDataTable th');
+        await page.waitForSelector('#labelFieldMapping .field-mapping');
+        await expectReadable(page, '라벨 미리보기·필드 매핑');
+    });
+
     test('흙토람: 목록과 결과 가져오기 창', async ({ page }) => {
         await open(page, '/heuktoram/', { wide: true });
         await expectReadable(page, '흙토람');
@@ -392,6 +476,47 @@ test.describe('다크 모드 대비 — 그 밖의 화면', () => {
             }));
             if (info.native > 0) expect(info.scheme, `${path} color-scheme`).toBe('dark');
         }
+    });
+});
+
+test.describe('인쇄물 색은 그대로다 (다크 테마는 인쇄에서도 유지된다)', () => {
+    // 코드 리뷰(PR #21) MAJOR: 다크 보정이 @media screen 밖에 있어 인쇄물의 완료 행 고정 칸 배경(연초록 → #212d22)과
+    // 행 불투명도(.85 → .93)가 바뀌었다. 아래 기대값은 이 티켓 이전 빌드(origin/main)에서 같은 조건으로 잰 값이다.
+    for (const kind of ['soil', 'compost']) {
+        test(`${kind}: 인쇄 미디어에서 완료 행의 고정 칸 배경·행 불투명도는 예전 값`, async ({ page }) => {
+            await page.emulateMedia({ media: 'print' });
+            await open(page, `/${kind}/`, { wide: true });
+            await toList(page, kind);
+            const v = await page.evaluate(() => {
+                const tr = document.querySelector('#listView tbody tr.row-completed');
+                const td = tr.querySelector('td.sticky-col');
+                return { opacity: getComputedStyle(tr).opacity, sticky: getComputedStyle(td).backgroundColor };
+            });
+            expect(v).toEqual({ opacity: '0.85', sticky: 'rgb(240, 253, 244)' });
+        });
+    }
+
+    test('인쇄 미디어에서 채운 버튼·글자색은 예전 값(화면 보정이 새지 않는다)', async ({ page }) => {
+        await page.emulateMedia({ media: 'print' });
+        const sage = 'rgb(124, 144, 130)';   // #7C9082 — 화면에서는 흰 글자 대비 때문에 #5f7767로 짙게 쓴다
+        const cases = [
+            ['/soil/', '.nav-btn.active', 'backgroundColor', sage],
+            ['/', '.sync-btn', 'backgroundColor', sage],
+            ['/label-print/', '.btn-pink', 'backgroundColor', sage],
+            ['/feedback/', '.btn-primary', 'backgroundColor', sage],
+            ['/release/', '.footer-note', 'color', 'rgb(100, 116, 139)'],
+        ];
+        for (const [path, sel, prop, want] of cases) {
+            await open(page, path, { seed: false });
+            const got = await page.evaluate(([s, p]) => { const e = document.querySelector(s); return e ? getComputedStyle(e)[p] : null; }, [sel, prop]);
+            expect(got, `${path} ${sel} ${prop} (print)`).toBe(want);
+        }
+    });
+
+    test('같은 요소가 화면 미디어에서는 보정된다(위 두 테스트가 빈 검사가 아님을 보인다)', async ({ page }) => {
+        await open(page, '/', { seed: false });
+        const got = await page.evaluate(() => getComputedStyle(document.querySelector('.sync-btn')).backgroundColor);
+        expect(got).toBe('rgb(95, 119, 103)');
     });
 });
 

@@ -220,3 +220,25 @@
         #475569 8px
     );
 }
+
+/* SLS-1-323: 다크 모드 대비 보정 — 툴바 버튼이 흰 바탕에 밝은 글자(대비 1.1)였다 */
+[data-theme="dark"] .ca-toolbar .toolbar-label,
+[data-theme="dark"] .record-count {
+    color: #a8a29e;
+}
+
+[data-theme="dark"] .ca-toolbar .toolbar-btn,
+[data-theme="dark"] .ca-toolbar .toolbar-btn-small {
+    background: #292524;
+    border-color: #57534e;
+    color: #e7e5e4;
+}
+
+[data-theme="dark"] .ca-toolbar .toolbar-btn:hover,
+[data-theme="dark"] .ca-toolbar .toolbar-btn-small:hover {
+    background: #44403c;
+}
+
+[data-theme="dark"] .ca-table th small {
+    color: #cbd5e1;
+}

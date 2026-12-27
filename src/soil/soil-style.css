@@ -550,7 +550,7 @@ select#listYearSelect.list-year-select option {
 }
 
 [data-theme="dark"] .lot-address-input::placeholder {
-    color: rgba(134, 239, 172, 0.5) !important;
+    color: rgba(134, 239, 172, 0.75) !important;
 }
 
 [data-theme="dark"] .lot-address-input:focus {
@@ -567,7 +567,7 @@ select#listYearSelect.list-year-select option {
 }
 
 [data-theme="dark"] .sub-lot-input::placeholder {
-    color: rgba(134, 239, 172, 0.5) !important;
+    color: rgba(134, 239, 172, 0.75) !important;
 }
 
 [data-theme="dark"] .sub-lot-input:focus {
@@ -584,7 +584,7 @@ select#listYearSelect.list-year-select option {
 }
 
 [data-theme="dark"] .crop-direct-input::placeholder {
-    color: rgba(134, 239, 172, 0.5) !important;
+    color: rgba(134, 239, 172, 0.75) !important;
 }
 
 [data-theme="dark"] .crop-direct-input:focus {
@@ -601,7 +601,7 @@ select#listYearSelect.list-year-select option {
 }
 
 [data-theme="dark"] .area-direct-input::placeholder {
-    color: rgba(134, 239, 172, 0.5) !important;
+    color: rgba(134, 239, 172, 0.75) !important;
 }
 
 [data-theme="dark"] .area-direct-input:focus {
@@ -641,7 +641,7 @@ select#listYearSelect.list-year-select option {
 
 [data-theme="dark"] .parcel-card input[type="text"]::placeholder,
 [data-theme="dark"] .parcel-card input[type="number"]::placeholder {
-    color: rgba(134, 239, 172, 0.5) !important;
+    color: rgba(134, 239, 172, 0.75) !important;
 }
 
 [data-theme="dark"] .parcel-card input[type="text"]:focus,
@@ -826,7 +826,7 @@ select#listYearSelect.list-year-select option {
 }
 
 [data-theme="dark"] .parcel-note-input::placeholder {
-    color: rgba(134, 239, 172, 0.5) !important;
+    color: rgba(134, 239, 172, 0.75) !important;
 }
 
 [data-theme="dark"] .parcel-note-input:focus {
@@ -1084,8 +1084,21 @@ tr.farm-separator:hover {
     background: #1C1917;
 }
 
+/* 🚨 고정 칸은 스크롤되는 내용 위에 떠 있어 **불투명**이어야 한다. 예전 hover 값
+   rgba(…, 0.08)은 반투명이라 밑을 지나는 열이 비쳤다. 행 배경과 같은 색을 미리 섞어 둔다.
+   🚨 완료 행은 라이트 규칙(`tr.row-completed td.sticky-col`, 명시도 0,3,3)이 위의
+   다크 기본(0,2,3)을 이겨 **고정 칸만 연초록 바탕에 밝은 글자**가 됐다(대비 1.05).
+   같은 명시도로 다크 쪽을 한 벌 더 둔다. */
 [data-theme="dark"] .data-table tbody tr:hover td.sticky-col {
-    background-color: rgba(139, 92, 246, 0.08);
+    background-color: #2b2b27;
+}
+
+[data-theme="dark"] .data-table tbody tr.row-completed td.sticky-col {
+    background: #212d22;
+}
+
+[data-theme="dark"] .data-table tbody tr.row-completed:hover td.sticky-col {
+    background: #25402c;
 }
 
 [data-theme="dark"] .data-table .col-name {
@@ -1279,4 +1292,38 @@ select#landClass1Tab.landclass1-tab.has-filter {
     margin: 0.35rem 0 0 0.75rem;
     padding-left: 0.5rem;
     border-left: 2px solid #e5e7eb;
+}
+
+/* ========================================================================
+   다크 모드 대비 보정 (SLS-1-323) — 공통 보정은 style.css 끝에 있다.
+   🚨 페이지 테마 규칙(`.soil-navbar ~ .main-content .btn-*`, 명시도 0,3,0)이
+      공통 다크 규칙(0,2,0)을 이긴다. 같은 접두를 붙여 이긴다.
+      #22c55e 계열 바탕의 흰 글자는 2.2~3.3:1이라 더 짙은 초록을 쓴다.
+   ======================================================================== */
+[data-theme="dark"] .soil-navbar .nav-btn.active,
+[data-theme="dark"] .soil-navbar .action-btn-icon.submit {
+    background: #5f7767;
+}
+
+[data-theme="dark"] .soil-navbar .action-btn-icon.submit:hover {
+    background: #56705f;
+}
+
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-add-small,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-add-parcel-empty,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-add-row,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-confirm,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-search-apply,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-search {
+    background: linear-gradient(135deg, #15803d, #166534);
+    color: #fff;
+}
+
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-add-small:hover,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-add-parcel-empty:hover,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-add-row:hover,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-confirm:hover,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-search-apply:hover,
+[data-theme="dark"] .soil-navbar ~ .main-content .btn-search:hover {
+    background: linear-gradient(135deg, #166534, #14532d);
 }

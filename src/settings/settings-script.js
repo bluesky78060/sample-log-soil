@@ -870,11 +870,13 @@ function renderYearPurgeList() {
 
         if (deletable) {
             const badge = document.createElement('span');
+            badge.className = 'year-purge-old-badge';
             badge.style.cssText = 'font-size: 0.72rem; font-weight: 600; color: #dc2626; background: #fee2e2; padding: 0.15rem 0.5rem; border-radius: 999px;';
             badge.textContent = '3년 경과 · 삭제 권장';
             rowLabel.appendChild(badge);
         } else if (isCurrent) {
             const badge = document.createElement('span');
+            badge.className = 'year-purge-current-badge';
             badge.style.cssText = 'font-size: 0.72rem; font-weight: 600; color: #2563eb; background: #dbeafe; padding: 0.15rem 0.5rem; border-radius: 999px;';
             badge.textContent = '올해';
             rowLabel.appendChild(badge);

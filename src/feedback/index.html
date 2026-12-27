@@ -357,6 +357,22 @@
         }
 
         [data-theme="dark"] .back-link { color: #A8A29E; }
+        /* SLS-1-323: 흰 글자를 받치도록 짙게(#7C9082는 3.4:1) */
+        [data-theme="dark"] .btn-primary { background: #5f7767; }
+        [data-theme="dark"] .tab-badge { background: #5f7767; }
+        [data-theme="dark"] .board-tab[aria-selected="false"] .tab-badge { background: #57534E; }
+
+        /* SLS-1-323: 네이티브 컨트롤(select 목록·날짜 선택창)을 어둡게. 없으면 옵션 목록이
+           밝은 바탕에 밝은 글자로 뜰 수 있다. 공용 style.css를 안 쓰는 화면이라 여기에 둔다. */
+        [data-theme="dark"] {
+            color-scheme: dark;
+        }
+
+        [data-theme="dark"] select option {
+            background: #292524;
+            color: #e7e5e4;
+        }
+
 
         [data-theme="dark"] .notice-item,
         [data-theme="dark"] .inquiry-item {

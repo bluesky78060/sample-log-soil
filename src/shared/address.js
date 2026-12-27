@@ -430,7 +430,7 @@ class AddressManager {
         [data-theme="dark"] .juso-search-hint, [data-theme="dark"] .juso-search-status, [data-theme="dark"] .juso-page-info, [data-theme="dark"] .juso-item-jibun, [data-theme="dark"] .juso-bdnm { color: #9ca3af; }
         [data-theme="dark"] .juso-search-results { border-color: #374151; }
         [data-theme="dark"] .juso-search-results li { border-color: #1f2937; color: #e5e7eb; }
-        [data-theme="dark"] .juso-search-results li:hover, [data-theme="dark"] .juso-search-results li:focus { background: #1e3a8a; }
+        [data-theme="dark"] .juso-search-results li:hover, [data-theme="dark"] .juso-search-results li:focus { background: #172554; }
         [data-theme="dark"] .juso-item-road { color: #f9fafb; }
         [data-theme="dark"] .juso-search-pager button { background: #1f2937; border-color: #374151; color: #e5e7eb; }
         [data-theme="dark"] .juso-zip { color: #60a5fa; }

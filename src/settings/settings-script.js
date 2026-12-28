@@ -311,7 +311,7 @@ document.getElementById('firebaseForm').addEventListener('submit', async (e) => 
     localStorage.setItem(SETTINGS_FIREBASE_KEY, JSON.stringify(config));
 
     const statusEl = document.getElementById('connectionStatus');
-    statusEl.className = 'status-badge';
+    statusEl.className = 'status-badge saved';
     statusEl.style.background = '#e0f2fe';
     statusEl.style.color = '#0369a1';
     statusEl.textContent = '● 저장됨';
@@ -337,7 +337,7 @@ document.getElementById('testConnectionBtn').addEventListener('click', async () 
     const statusEl = document.getElementById('connectionStatus');
     const authStatusEl = document.getElementById('authFileStatus');
 
-    statusEl.className = 'status-badge';
+    statusEl.className = 'status-badge connecting';
     statusEl.style.background = '#fef3c7';
     statusEl.style.color = '#92400e';
     statusEl.textContent = '● 연결 중...';
@@ -870,11 +870,13 @@ function renderYearPurgeList() {
 
         if (deletable) {
             const badge = document.createElement('span');
+            badge.className = 'year-purge-old-badge';
             badge.style.cssText = 'font-size: 0.72rem; font-weight: 600; color: #dc2626; background: #fee2e2; padding: 0.15rem 0.5rem; border-radius: 999px;';
             badge.textContent = '3년 경과 · 삭제 권장';
             rowLabel.appendChild(badge);
         } else if (isCurrent) {
             const badge = document.createElement('span');
+            badge.className = 'year-purge-current-badge';
             badge.style.cssText = 'font-size: 0.72rem; font-weight: 600; color: #2563eb; background: #dbeafe; padding: 0.15rem 0.5rem; border-radius: 999px;';
             badge.textContent = '올해';
             rowLabel.appendChild(badge);
@@ -1121,6 +1123,7 @@ function collectAllSoilLogs() {
 /** 결과 표의 한 행 */
 function auditRow(cells, opts) {
     const row = document.createElement('div');
+    row.className = opts && opts.header ? 'audit-row audit-row-header' : 'audit-row';
     row.style.cssText = 'display: flex; gap: 0.75rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid #f1f5f9; font-size: 0.85rem;'
         + (opts && opts.header ? ' font-weight: 600; color: #334155; background: #f8fafc;' : ' color: #475569;');
     cells.forEach((text, i) => {
@@ -1155,6 +1158,7 @@ function renderAuditResult(byYear) {
         if (broken) {
             brokenYears++;
             const warn = document.createElement('div');
+            warn.className = 'audit-warn';
             warn.style.cssText = 'margin-top: 0.5rem; font-size: 0.85rem; color: #b91c1c;';
             warn.textContent = `${year}년 — 저장된 자료를 읽을 수 없습니다(형식 손상).`;
             box.appendChild(warn);
@@ -1167,12 +1171,14 @@ function renderAuditResult(byYear) {
         if (violations.length === 0 && duplicates.length === 0 && malformed.length === 0) continue;
 
         const title = document.createElement('div');
+        title.className = 'audit-title';
         title.style.cssText = 'margin-top: 0.75rem; font-weight: 600; color: #b91c1c;';
         title.textContent = `${year}년 — 규칙 위반 ${violations.length}건 / 중복 번호 ${duplicates.length}건`
             + (malformed.length ? ` / 번호 읽기 불가 ${malformed.length}건` : '');
         box.appendChild(title);
 
         const table = document.createElement('div');
+        table.className = 'audit-table';
         table.style.cssText = 'border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin-top: 0.4rem;';
         table.appendChild(auditRow(['구분', '접수번호', '성명', '사유'], { header: true }));
 
@@ -1197,6 +1203,7 @@ function renderAuditResult(byYear) {
     // 설정 화면은 토양 데이터를 로드하지 않으므로, 담당자가 해당 연도를 한 번도 열지
     // 않은 기기에서는 저장소가 비어 있다 — 그것은 '이상 없음'이 아니다.
     const clean = !nothingToCheck && problems === 0 && brokenYears === 0;
+    summary.className = 'audit-summary ' + (clean ? 'audit-clean' : nothingToCheck ? 'audit-empty' : 'audit-problem');
     summary.style.cssText = 'margin-top: 0.75rem; padding: 0.75rem; border-radius: 8px; font-size: 0.9rem;'
         + (clean ? ' background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534;'
                  : nothingToCheck ? ' background: #fffbeb; border: 1px solid #fde68a; color: #92400e;'

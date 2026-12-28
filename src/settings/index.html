@@ -382,8 +382,8 @@
         }
 
         /* 정보 패널 내부 텍스트 */
-        [data-theme="dark"] #cacheStatusInfo div[style*="color: #64748b"],
-        [data-theme="dark"] #networkAccessSection div[style*="color: #64748b"] {
+        [data-theme="dark"] #cacheStatusInfo div[style*="color: #64748b"]:not([style*="background"]),
+        [data-theme="dark"] #networkAccessSection div[style*="color: #64748b"]:not([style*="background"]) {
             color: #A8A29E !important;
         }
 
@@ -459,6 +459,154 @@
 
         /* 진행 표시 토글 (tailwind .hidden 미로드 대비 — SLS-1-179) */
         .hidden { display: none !important; }
+    
+        /* 인쇄물 색은 바꾸지 않는다: 인쇄에서도 [data-theme="dark"]가 유지돼 밖에 두면 출력이 달라진다. */
+        @media screen {
+            /* ====================================================================
+               SLS-1-323: 다크 모드 대비 보정
+               인라인 style 속성(HTML·settings-script.js가 만든 마크업)이 라이트 색을 박아 둬서
+               속성 선택자 + !important로만 이길 수 있다.
+               ==================================================================== */
+            [data-theme="dark"] .btn-primary,
+            [data-theme="dark"] .btn-success {
+                background: #5f7767;
+            }
+
+            [data-theme="dark"] .btn-warning {
+                background: linear-gradient(135deg, #b45309, #92400e);
+            }
+
+            /* 위의 `.help-text` 다크 값(#64748b)이 라이트(#94a3b8)보다 더 어두워 거꾸로였다 */
+            [data-theme="dark"] .help-text {
+                color: #a8a29e !important;
+            }
+
+            /* 알림 박스 안 <small>이 라이트 색을 인라인으로 박고 있다 */
+            [data-theme="dark"] .alert small {
+                color: inherit !important;
+            }
+
+            [data-theme="dark"] #yearPurgeList label {
+                background: #292524 !important;
+                border-color: #44403c !important;
+            }
+
+            [data-theme="dark"] #yearPurgeList label:has(input:not(:disabled)) {
+                background: rgba(248, 113, 113, 0.12) !important;
+                border-color: rgba(248, 113, 113, 0.4) !important;
+            }
+
+            [data-theme="dark"] #yearPurgeList label span {
+                color: #d6d3d1 !important;
+            }
+
+            [data-theme="dark"] #yearPurgeList label span.year-purge-old-badge {
+                background: rgba(248, 113, 113, 0.18) !important;
+                color: #fca5a5 !important;
+            }
+
+            [data-theme="dark"] #yearPurgeList label span.year-purge-current-badge {
+                background: rgba(96, 165, 250, 0.18) !important;
+                color: #93c5fd !important;
+            }
+
+            [data-theme="dark"] #yearPurgeList > div,
+            [data-theme="dark"] #yearPurgeSelectedSummary {
+                color: #a8a29e !important;
+            }
+
+            [data-theme="dark"] #purgeYearsBtn {
+                background: rgba(248, 113, 113, 0.15) !important;
+                color: #fca5a5 !important;
+            }
+
+            /* SLS-1-323: 네이티브 컨트롤(select 목록·날짜 선택창)을 어둡게. 없으면 옵션 목록이
+               밝은 바탕에 밝은 글자로 뜰 수 있다. 공용 style.css를 안 쓰는 화면이라 여기에 둔다. */
+            [data-theme="dark"] {
+                color-scheme: dark;
+            }
+
+            [data-theme="dark"] select option {
+                background: #292524;
+                color: #e7e5e4;
+            }
+
+            /* settings-script.js가 style.color로 박는 값(정규화되어 rgb()로 남는다)과 HTML에 박힌 값.
+               ⚠️ 글자색만 바꾸는 규칙이다 — 자기 배경(밝은 색)을 인라인으로 가진 요소까지 잡으면
+               밝은 바탕에 밝은 글자(1.4:1)가 된다. 그런 요소는 아래 클래스 규칙에서 바탕과 함께 다룬다. */
+            [data-theme="dark"] .settings-card [style*="color: rgb(220, 38, 38)"]:not([style*="background"]) { color: #fca5a5 !important; }
+            [data-theme="dark"] .settings-card [style*="color: rgb(22, 163, 74)"]:not([style*="background"]) { color: #4ade80 !important; }
+            [data-theme="dark"] .settings-card [style*="color: rgb(217, 119, 6)"]:not([style*="background"]) { color: #fbbf24 !important; }
+            [data-theme="dark"] .settings-card [style*="color: rgb(146, 64, 14)"]:not([style*="background"]) { color: #fcd34d !important; }
+            [data-theme="dark"] .settings-card [style*="color: rgb(3, 105, 161)"]:not([style*="background"]) { color: #7dd3fc !important; }
+            [data-theme="dark"] .settings-card [style*="color: #64748b"]:not([style*="background"]),
+            [data-theme="dark"] .settings-card [style*="color: rgb(100, 116, 139)"]:not([style*="background"]) { color: #a8a29e !important; }
+            [data-theme="dark"] .settings-card [style*="color: #166534"]:not([style*="background"]) { color: #86efac !important; }
+            [data-theme="dark"] .settings-card [style*="color: #15803d"]:not([style*="background"]) { color: #4ade80 !important; }
+
+            [data-theme="dark"] #cropDataStatus div {
+                color: #a8a29e !important;
+            }
+
+            [data-theme="dark"] #cropDataStatus strong {
+                color: #e7e5e4 !important;
+            }
+
+            [data-theme="dark"] #cropDataStatus {
+                background: #292524 !important;
+                border-color: #44403c !important;
+                color: #d6d3d1;
+            }
+
+            /* 인라인으로 밝은 바탕과 글자색을 함께 박는 요소 — 클래스를 달아 바탕·글자를 같이 바꾼다.
+               (settings-script.js: 점검 결과 renderAuditResult, 연결 상태 배지) */
+            [data-theme="dark"] .audit-summary.audit-clean {
+                background: rgba(74, 222, 128, 0.12) !important;
+                border-color: rgba(74, 222, 128, 0.35) !important;
+                color: #86efac !important;
+            }
+
+            [data-theme="dark"] .audit-summary.audit-empty {
+                background: rgba(251, 191, 36, 0.12) !important;
+                border-color: rgba(251, 191, 36, 0.35) !important;
+                color: #fcd34d !important;
+            }
+
+            [data-theme="dark"] .audit-summary.audit-problem {
+                background: rgba(248, 113, 113, 0.12) !important;
+                border-color: rgba(248, 113, 113, 0.35) !important;
+                color: #fca5a5 !important;
+            }
+
+            [data-theme="dark"] .audit-title,
+            [data-theme="dark"] .audit-warn {
+                color: #fca5a5 !important;
+            }
+
+            [data-theme="dark"] .audit-table {
+                border-color: #57534e !important;
+            }
+
+            [data-theme="dark"] .audit-row {
+                color: #d6d3d1 !important;
+                border-bottom-color: #44403c !important;
+            }
+
+            [data-theme="dark"] .audit-row.audit-row-header {
+                background: #292524 !important;
+                color: #e7e5e4 !important;
+            }
+
+            [data-theme="dark"] .status-badge.saved {
+                background: rgba(56, 189, 248, 0.15) !important;
+                color: #7dd3fc !important;
+            }
+
+            [data-theme="dark"] .status-badge.connecting {
+                background: rgba(251, 191, 36, 0.15) !important;
+                color: #fcd34d !important;
+            }
+        }
     </style>
 </head>
 

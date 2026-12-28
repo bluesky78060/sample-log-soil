@@ -1043,6 +1043,34 @@
             background: #7C9082;
             border-color: transparent;
         }
+
+        /* SLS-1-323: 다크 대비 보정 — 화면 전용. 인쇄에서도 [data-theme="dark"]가 유지되므로 밖에 두면
+           출력 색이 달라진다. 흰 글자를 받치도록 바탕을 짙게(#7C9082는 3.4:1). */
+        @media screen {
+            /* 원래 `.btn`이 `.btn-outline`보다 앞에 있어 윤곽 버튼이 이겼다 — 순서가 바뀌므로 :not으로 뺀다 */
+            [data-theme="dark"] .upload-cta,
+            [data-theme="dark"] .btn:not(.btn-outline),
+            [data-theme="dark"] .btn-pink {
+                background: #5f7767;
+            }
+
+            /* 위 `.btn:not(.btn-outline)`(0,3,0)가 뒤에 와서 원래 `.btn:hover`(0,3,0)를 덮었다 — hover를 다시 둔다.
+               더 짙게 해야 흰 글자 4.5:1을 지킨다(원래 #6B7D72는 4.2). */
+            [data-theme="dark"] .btn:not(.btn-outline):hover {
+                background: #56705f;
+            }
+
+            [data-theme="dark"] .label-grid-preview .label-cell.start {
+                background: #5f7767;
+                border-color: #5f7767;
+            }
+
+            /* 필드 매핑 라벨: `#labelFieldMapping .field-mapping label`(id 명시도)이 var(--text-strong)=#3C3530을 박아
+               다크 바탕에서 1.26:1이었다. 엑셀을 올려야 생기는 화면이라 늦게 발견됐다. */
+            [data-theme="dark"] #labelFieldMapping .field-mapping label {
+                color: #E7E5E4;
+            }
+        }
     </style>
 </head>
 <body>

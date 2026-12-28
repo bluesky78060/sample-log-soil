@@ -732,3 +732,12 @@
         opacity: 1;
     }
 }
+
+/* 인쇄물 색은 바꾸지 않는다: 인쇄에서도 [data-theme="dark"]가 유지돼 밖에 두면 출력이 달라진다. */
+@media screen {
+    /* SLS-1-323: 다크 모드 대비 보정 — 업로드 아이콘이 어두운 보라(#6D28D9 계열)로 남아 있었다 */
+    [data-theme="dark"] .importer-dropzone-icon {
+        color: #a78bfa;
+        opacity: 1;
+    }
+}

@@ -86,3 +86,34 @@ describe('JSON 「추가」 — 같은 ID인데 내용이 다른 접수를 버�
         expect(toast.mock.calls[0][1]).toBe('warning')
     })
 })
+
+describe('JSON 「추가」 — 새 ID로 떼어 낸 사본은 기존 그룹·묶음·액비 짝에서도 떨어진다', () => {
+    const merge = (cur, loaded, dedupe) => window.SampleUtils.mergeJSONDataDetailed(cur, loaded, dedupe)
+    const cur = [
+        { id: 's1', groupId: 'G', sampleBundleId: 'B', pairId: 'P', name: '원본' },
+        { id: 's2', groupId: 'G', sampleBundleId: 'B', pairId: 'P', name: '원본2' },
+    ]
+
+    it('사본의 groupId·sampleBundleId·pairId는 새 값, 원본은 그대로', () => {
+        const { data } = merge(cur, [{ ...cur[0], name: '다른대장' }], true)
+        const copy = data.find(l => l.name === '다른대장')
+        for (const k of ['groupId', 'sampleBundleId', 'pairId']) expect(copy[k]).not.toBe(cur[0][k])
+        expect(data.filter(l => l.groupId === 'G').map(l => l.id).sort()).toEqual(['s1', 's2'])
+    })
+
+    it('같은 가져온 그룹의 사본들(과 함께 온 새 기록)은 한 새 그룹으로 묶인다', () => {
+        const { data } = merge(cur, [{ ...cur[0], name: 'x1' }, { ...cur[1], name: 'x2' }, { id: 'n', groupId: 'G', name: '새' }], true)
+        const imported = data.filter(l => ['x1', 'x2', '새'].includes(l.name))
+        expect(new Set(imported.map(l => l.groupId)).size).toBe(1)
+        expect(imported[0].groupId).not.toBe('G')
+    })
+
+    it('떼어 낸 사본이 없으면 새 기록은 예전처럼 기존 그룹에 붙고, 입력은 바꾸지 않는다', () => {
+        const loaded = [{ id: 'n', groupId: 'G', name: '새' }]
+        const { data } = merge(cur, loaded, true)
+        expect(data.find(l => l.id === 'n').groupId).toBe('G')
+        const loaded2 = [{ ...cur[0], name: '다른' }, { id: 'n2', groupId: 'G' }]
+        merge(cur, loaded2, true)
+        expect(loaded2[1].groupId).toBe('G')
+    })
+})

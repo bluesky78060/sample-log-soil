@@ -486,3 +486,52 @@ test.describe('JSON 「추가」 — 같은 ID인데 내용이 다른 접수를 
         expect(new Set(rows.map((l) => l.id)).size).toBe(2);
     });
 });
+
+test.describe('JSON 「추가」로 새 ID를 받은 사본 — 기존 그룹·묶음에 섞여 원본을 바꾸지 않는다', () => {
+    test('토양: 같은 ID·그룹의 다른 내용을 가져온 뒤 원본을 고쳐 저장해도 원본 성명·번호가 그대로다', async ({ page }) => {
+        await openSoil(page, [soilRow('s1', '1', { sampleBundleId: 'B-1' }), soilRow('s2', '2', { sampleBundleId: 'B-1' })]);
+        const [s1] = await soilStored(page);
+        await loadJsonReplacing(page, [{ ...s1, name: '다른대장(가명)' }]);
+        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
+        const copy = (await soilStored(page)).find((l) => l.name === '다른대장(가명)');
+        expect(copy.id).not.toBe('s1');
+        expect(copy.groupId).not.toBe(s1.groupId);
+        expect(copy.sampleBundleId).not.toBe('B-1');
+
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.editSample('s1'));
+        await page.fill('#note', '이창비고');
+        await page.click('#navSubmitBtn');
+        await expect(page.locator('.toast', { hasText: '수정' }).first()).toBeVisible();
+        const rows = await soilStored(page);
+        const orig = rows.find((l) => l.id === 's1');
+        expect(orig).toMatchObject({ name: s1.name, receptionNumber: '1', note: '이창비고', groupId: s1.groupId, sampleBundleId: 'B-1' });
+        expect(rows.find((l) => l.id === copy.id)).toMatchObject({ name: '다른대장(가명)', note: '' });
+        expect(rows.find((l) => l.id === 's2')).toMatchObject({ sampleBundleId: 'B-1' });
+    });
+
+    test('토양: 가져온 그룹끼리는 새 그룹으로 함께 묶인다', async ({ page }) => {
+        const g = { groupId: 'G-x', totalParcels: 2 };
+        await openSoil(page, [soilRow('a1', '1', { ...g, parcelIndex: 1 }), soilRow('a2', '2', { ...g, parcelIndex: 2 })]);
+        const [a1, a2] = await soilStored(page);
+        await loadJsonReplacing(page, [{ ...a1, name: '다른1(가명)' }, { ...a2, name: '다른2(가명)' }]);
+        await expect(page.locator('.toast', { hasText: '내용이 다른 2건' }).first()).toBeVisible();
+        const rows = await soilStored(page);
+        const copies = rows.filter((l) => l.name.startsWith('다른'));
+        expect(copies).toHaveLength(2);
+        expect(copies[0].groupId).toBe(copies[1].groupId);
+        expect(copies[0].groupId).not.toBe('G-x');
+        expect(rows.filter((l) => l.groupId === 'G-x').map((l) => l.id).sort()).toEqual(['a1', 'a2']);
+    });
+
+    test('퇴비: 액비 함께 접수(pairId)로 묶인 원본에 사본이 섞이지 않는다', async ({ page }) => {
+        await stale(page);
+        await openCompost(page, [compostRow(1, { pairId: 'P-1' }), compostRow(2, { pairId: 'P-1' })]);
+        const [c1] = await compostStored(page);
+        await loadJsonReplacing(page, [{ ...c1, farmName: '다른대장농장' }]);
+        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
+        const rows = await compostStored(page);
+        const copy = rows.find((l) => l.farmName === '다른대장농장');
+        expect(copy.pairId).not.toBe('P-1');
+        expect(rows.filter((l) => l.pairId === 'P-1').map((l) => l.id).sort()).toEqual(['c-1', 'c-2']);
+    });
+});

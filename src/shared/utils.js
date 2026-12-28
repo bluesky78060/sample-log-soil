@@ -834,20 +834,46 @@ function mergeJSONDataDetailed(currentData, loadedData, deduplicateById) {
     const body = (x) => (window.BaseSampleManager ? window.BaseSampleManager._body(x) : JSON.stringify({ ...x, id: undefined }));
     const byId = new Map(currentData.filter(hasId).map(x => [String(x.id), x]));
     const added = [];
+    const separated = new Set();
     let renamed = 0;
     for (const item of loadedData) {
         const prev = hasId(item) ? byId.get(String(item.id)) : undefined;
         if (!prev) {
             if (hasId(item)) byId.set(String(item.id), item);
-            added.push(item);
+            added.push(item && typeof item === 'object' ? { ...item } : item);
             continue;
         }
         const same = body(prev) === body(item);
         if (deduplicateById && same) continue;
-        added.push({ ...item, id: generateUUID() });
+        const copy = { ...item, id: generateUUID() };
+        added.push(copy);
+        separated.add(copy);
         if (!same) renamed++;
     }
+    detachRelations(currentData, added, separated);
     return { data: deduplicateById ? [...added, ...currentData] : [...currentData, ...added], renamed };
+}
+
+/** 레코드끼리 묶는 칸 — 토양 그룹(필지 묶음)·채취 묶음, 퇴비 액비 함께 접수 */
+const JSON_RELATION_KEYS = ['groupId', 'sampleBundleId', 'pairId'];
+
+/**
+ * 새 id로 떼어 낸 사본이 기존 그룹·묶음에 남지 않게 한다 (제자리).
+ * 남으면 원본을 고칠 때 사본까지 한 그룹으로 열려, 사본의 값으로 원본이 바뀐다.
+ * 사본이 든 가져온 묶음은 통째로 새 값을 받는다 — 가져온 것끼리는 그대로 묶인다.
+ */
+function detachRelations(currentData, added, separated) {
+    if (separated.size === 0) return;
+    for (const k of JSON_RELATION_KEYS) {
+        const existing = new Set(currentData.map(x => x && x[k]).filter(v => typeof v === 'string' && v !== ''));
+        const remap = new Map();
+        for (const x of separated) {
+            const v = x[k];
+            if (existing.has(v) && !remap.has(v)) remap.set(v, generateUUID());
+        }
+        if (remap.size === 0) continue;
+        for (const x of added) if (remap.has(x[k])) x[k] = remap.get(x[k]);
+    }
 }
 
 /** 불러오기 안내 — 새 id를 준 건이 있으면 함께 알린다 */

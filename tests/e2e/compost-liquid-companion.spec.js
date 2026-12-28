@@ -391,6 +391,108 @@ test.describe('가독성 — 라이트·다크 모두', () => {
     }
 });
 
+test.describe('저장 직전 검증·저장 실패 (PR #22 codexa 리뷰 MAJOR-1·2)', () => {
+    /** 다른 창이 쓴 저장소를 이 창이 아직 모르는 상황을 만든다 — storage·focus 갱신을 앱보다 먼저 가로챈다 */
+    const stale = (page) => page.addInitScript(() => {
+        for (const type of ['storage', 'focus']) window.addEventListener(type, (e) => e.stopImmediatePropagation());
+    });
+
+    test('다른 창이 먼저 접수한 번호는, 이 창이 아직 몰라도 저장 직전에 다시 읽어 막는다 — 앞의 쌍을 덮어쓰지 않는다', async ({ page, context }) => {
+        await stale(page);
+        const pageB = await context.newPage();
+        await stale(pageB);
+        await open(page);
+        await open(pageB);
+
+        // A창: 1·2번 쌍 접수
+        await fillFarm(page);
+        await page.check('#includeLiquid');
+        await submit(page);
+        await expect(page.locator('#registrationResultModal')).toBeVisible();
+        const first = await stored(page);
+        expect(first.map(l => l.receptionNumber).sort()).toEqual(['1', '2']);
+
+        // B창은 갱신 신호를 못 받았다 — 아직 1번을 보여 주고 있고 자기 목록은 비어 있다
+        expect(await pageB.evaluate(() => window.compostManager.sampleLogs.length)).toBe(0);
+        await expect(pageB.locator('#receptionNumber')).toHaveValue('1');
+        await fillFarm(pageB, { '#name': '다른창(가명)' });
+        await pageB.check('#includeLiquid');
+        await submit(pageB);
+
+        // 저장하지 않고 알린다 — 앞의 두 건은 그대로
+        await expect(pageB.locator('#registrationResultModal')).toBeHidden();
+        await expect(pageB.locator('#liquidNumberWarning')).toContainText('1번·2번은 이미 접수된 번호');
+        const after = await stored(pageB);
+        expect(after.map(l => l.id).sort()).toEqual(first.map(l => l.id).sort());
+        // 최신 목록을 읽어 왔으므로 이 창도 A의 두 건을 이제 안다
+        expect(await pageB.evaluate(() => window.compostManager.sampleLogs.length)).toBe(2);
+
+        // 번호를 고치면 A의 두 건을 보존한 채 4건이 된다
+        await pageB.fill('#receptionNumber', '3');
+        await submit(pageB);
+        await expect(pageB.locator('#registrationResultModal')).toBeVisible();
+        const all = await stored(pageB);
+        expect(all.map(l => l.receptionNumber).sort()).toEqual(['1', '2', '3', '4']);
+    });
+
+    /** localStorage 쓰기를 용량 초과로 만든다. 클라우드는 켜진 것으로 꾸며 호출 여부를 센다 */
+    const breakStorage = (page) => page.evaluate(() => {
+        window.__cloudCalls = 0;
+        window.firestoreDb = { isEnabled: () => true, batchSave: async () => { window.__cloudCalls++; return true; } };
+        const orig = Storage.prototype.setItem;
+        window.__restoreStorage = () => { Storage.prototype.setItem = orig; };
+        Storage.prototype.setItem = function (k, v) {
+            if (String(k).startsWith('compostSampleLogs_')) throw new DOMException('quota', 'QuotaExceededError');
+            return orig.call(this, k, v);
+        };
+    });
+
+    test('저장 공간이 부족하면 성공 안내·폼 초기화 없이, 2건 모두 남기지 않고, 클라우드에도 보내지 않는다', async ({ page }) => {
+        await open(page);
+        await fillFarm(page);
+        await page.check('#includeLiquid');
+        await page.fill('#liquidPurpose', '액비살포');
+        await breakStorage(page);
+        await submit(page);
+
+        await expect(page.locator('#registrationResultModal')).toBeHidden();
+        await expect(page.locator('.toast').filter({ hasText: '등록되었습니다' })).toHaveCount(0);
+        await expect(page.locator('.toast').filter({ hasText: '2건 모두 등록되지 않았습니다' })).toBeVisible();
+        // 입력은 그대로 — 다시 시도할 수 있다
+        await expect(page.locator('#name')).toHaveValue('김농부(가명)');
+        await expect(page.locator('#includeLiquid')).toBeChecked();
+        await expect(page.locator('#liquidPurpose')).toHaveValue('액비살포');
+        await expect(page.locator('#receptionNumber')).toHaveValue('1');
+        // 메모리에도 저장소에도 클라우드에도 없다
+        expect(await page.evaluate(() => window.compostManager.sampleLogs.length)).toBe(0);
+        expect(await page.evaluate(() => window.__cloudCalls)).toBe(0);
+
+        // 공간이 생기면 같은 입력으로 접수된다
+        await page.evaluate(() => window.__restoreStorage());
+        await submit(page);
+        await expect(page.locator('#registrationResultModal')).toBeVisible();
+        expect((await stored(page)).map(l => l.receptionNumber).sort()).toEqual(['1', '2']);
+    });
+
+    test('연도 전환 때 클라우드 병합본이 로컬에 못 써졌어도, 다음 저장소 재읽기가 메모리를 낡은 목록으로 되돌리지 않는다', async ({ page }) => {
+        await open(page);
+        // 병합본(2건)은 메모리에만 있고 저장소에는 1건뿐인 상태를 만든다 — 로컬 쓰기 실패 뒤의 모습
+        const kept = await page.evaluate((y) => {
+            const m = window.compostManager;
+            const key = m.getStorageKey(String(y));
+            localStorage.setItem(key, JSON.stringify([{ id: 's1', receptionNumber: '1', sampleType: '가축분퇴비' }]));
+            m.sampleLogs = [
+                { id: 's1', receptionNumber: '1', sampleType: '가축분퇴비' },
+                { id: 'c2', receptionNumber: '2', sampleType: '가축분퇴비' },
+            ];
+            m.onAfterLoad(m.sampleLogs, String(y));
+            m.refreshFromStorage();
+            return m.sampleLogs.length;
+        }, YEAR);
+        expect(kept).toBe(2);
+    });
+});
+
 // ⚠️ 이 describe는 결함을 **그대로 고정**한다(티켓 지시: 재현만, 수정 금지). 집계 키를 고치는 티켓에서 기대값을 바꿔야 한다.
 test.describe('통계 액비 키 불일치 — 재현만 한다(고치지 않음)', () => {
     test('저장값 「가축분뇨발효액」이 집계 키 「가축분액비」와 달라 별도 막대로 센다', async ({ page }) => {

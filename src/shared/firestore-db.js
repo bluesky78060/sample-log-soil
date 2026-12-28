@@ -268,6 +268,48 @@ async function deleteDocument(sampleType, year, docId) {
 }
 
 /**
+ * 문서를 batch 한도 크기로 자른다. 순서는 그대로이되, 같은 `pairId`를 가진 문서는 **한 묶음**에 싣는다 —
+ * 함께 접수한 퇴비·액비(SLS-1-324)가 묶음 경계에서 갈라져 둘째 commit 만 실패하면 한 건만 클라우드에 남기 때문이다.
+ * pairId 가 없는 문서(토양·단건)는 기존과 똑같이 순서대로 size 건씩 자른다.
+ * pairId 문서는 처음 나온 자리에 같은 id 의 나머지를 붙여 한 단위로 취급하므로 서로 떨어져 있어도 된다.
+ * @param {Array} documents
+ * @param {number} size
+ * @returns {Array<Array>}
+ */
+function chunkDocuments(documents, size) {
+    const byPair = new Map();
+    for (const doc of documents) {
+        if (doc?.pairId) {
+            if (!byPair.has(doc.pairId)) byPair.set(doc.pairId, []);
+            byPair.get(doc.pairId).push(doc);
+        }
+    }
+    const chunks = [];
+    let current = [];
+    const seen = new Set();
+    for (const doc of documents) {
+        let unit = [doc];
+        if (doc?.pairId) {
+            if (seen.has(doc.pairId)) continue;
+            seen.add(doc.pairId);
+            unit = byPair.get(doc.pairId);
+        }
+        if (current.length > 0 && current.length + unit.length > size) {
+            chunks.push(current);
+            current = [];
+        }
+        current.push(...unit);
+        // 한도보다 큰 단위(같은 pairId 가 size 건 넘게)는 거의 없지만, 있으면 그대로 잘라 보낸다
+        while (current.length > size) {
+            chunks.push(current.slice(0, size));
+            current = current.slice(size);
+        }
+    }
+    if (current.length > 0) chunks.push(current);
+    return chunks;
+}
+
+/**
  * 여러 문서 일괄 저장 (compat 버전 - 배치)
  * Firestore writeBatch는 최대 500개 작업으로 제한되므로 청크로 나누어 처리
  * @param {string} sampleType - 시료 타입
@@ -288,10 +330,7 @@ async function batchSave(sampleType, year, documents) {
 
         // Firestore batch는 최대 500개로 제한됨
         const BATCH_SIZE = 450;
-        const chunks = [];
-        for (let i = 0; i < documents.length; i += BATCH_SIZE) {
-            chunks.push(documents.slice(i, i + BATCH_SIZE));
-        }
+        const chunks = chunkDocuments(documents, BATCH_SIZE);
 
         logFirestore(`배치 저장 시작: ${collectionName} (${documents.length}건, ${chunks.length}개 청크)`);
 

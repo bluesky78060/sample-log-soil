@@ -963,6 +963,12 @@ class CompostSampleManager extends window.BaseSampleManager {
         window.addEventListener('focus', () => this.refreshFromStorage());
     }
 
+    // 연도 전환 때 클라우드 병합본을 로컬에 쓴 직후의 기준값 — 안 맞추면 다음 refreshFromStorage 가 낡은 저장소 목록으로 메모리를 되돌린다
+    onAfterLoad(data, year) {
+        this._lastLogsRaw = localStorage.getItem(this.getStorageKey(year));
+        return data;
+    }
+
     async loadYearData(year) {
         await super.loadYearData(year);
         this.refreshLiquidNotes();   // 연도가 바뀌면 접수번호가 코드로 다시 채워져 input 이벤트가 나지 않는다 (SLS-1-324)
@@ -1388,11 +1394,17 @@ class CompostSampleManager extends window.BaseSampleManager {
     }
 
     /**
-     * 퇴비 N + 액비 N+1을 **한 번의 saveLogs**로 저장한다 — 로컬 기록은 한 번이라 반쪽 저장이 없다.
-     * 클라우드 batchSave는 450건 경계에서 나뉠 수 있어, 그때 둘째 묶음만 실패하면 로컬에는 두 건·클라우드에는 한 건이다
-     * (실패 알림과 재업로드가 메운다). 검증은 push 전에 끝낸다.
+     * 퇴비 N + 액비 N+1을 함께 저장한다. 순서가 중요하다:
+     *  1) 저장소의 최신 목록을 다시 읽는다 — 다른 창이 먼저 접수했는데 storage·focus 신호가 아직 안 왔으면
+     *     낡은 목록으로 중복을 못 보고, 뒤의 저장이 앞의 쌍을 덮어쓴다.
+     *  2) 번호 검증. 3) 로컬 저장소에 **먼저** 써 본다 — 실패하면 saveLogs(클라우드·자동저장 포함)를 부르지 않아
+     *  어디에도 반쪽이 남지 않고, 성공 안내·폼 초기화도 하지 않는다. 4) 두 건은 같은 pairId 라 batchSave 가 한 묶음에 싣는다.
+     *
+     * 못 막는 것: 서로 다른 PC가 클라우드만 공유하며 동기화 전에 같은 번호로 접수하는 경우(저장소가 서로 다르다).
+     * 단건 접수는 로컬이 가득 차도 클라우드가 켜져 있으면 저장을 이어 가지만(SLS-1-198), 쌍은 일부러 거절한다 — 보수적 차이.
      */
     _submitWithLiquid(data) {
+        this.refreshFromStorage();
         const problem = this.refreshLiquidNotes();
         if (problem) {
             this.showToast(problem, 'error');
@@ -1411,7 +1423,18 @@ class CompostSampleManager extends window.BaseSampleManager {
             pairId: this.generateId(),
         });
 
-        this.sampleLogs.push(pair.compost, pair.liquid);
+        const key = this.getStorageKey(this.selectedYear);
+        const next = [...this.sampleLogs, pair.compost, pair.liquid];
+        try {
+            localStorage.setItem(key, JSON.stringify(next));
+        } catch (e) {
+            (window.logger?.warn || console.warn)('함께 접수 저장 실패:', e);
+            this._notifyPairSaveFailed();
+            return;
+        }
+
+        // 이 뒤 saveLogs 의 로컬 재기록이 실패해도 위에서 쌍이 이미 저장됐으므로 되돌리지 않는다(되돌리면 저장된 쌍을 지운다)
+        this.sampleLogs = next;
         this.saveLogs();
 
         this.showToast(`퇴비 ${pair.compost.receptionNumber}번·액비 ${pair.liquid.receptionNumber}번 2건이 등록되었습니다.`, 'success');
@@ -1419,6 +1442,14 @@ class CompostSampleManager extends window.BaseSampleManager {
 
         this.resetForm();
         this.receptionNumberInput.value = this.generateNextReceptionNumber();
+    }
+
+    _notifyPairSaveFailed() {
+        this.showToast(
+            '저장 공간이 부족하거나 브라우저 저장소에 쓸 수 없어 퇴비·액비 2건 모두 등록되지 않았습니다. ' +
+            '입력은 그대로 두었습니다. 이 화면의 JSON 저장으로 백업하고, 설정에서 오래된 연도 데이터를 정리한 뒤 다시 접수해 주세요.',
+            'error'
+        );
     }
 
     // ========================================

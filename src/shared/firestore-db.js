@@ -408,6 +408,16 @@ async function migrateFromLocalStorage(sampleType, year, localStorageKey) {
             ...sample,
             id: sample.id || generateMigrationId()
         }));
+        // 만든 id를 로컬에도 쓴다 — 안 쓰면 접수 창이 같은 접수에 다른 id를 붙여, 클라우드를 받을 때 두 건이 된다 (SLS-1-325).
+        // 읽은 값 그대로일 때만(같은 동기 구간). 못 쓰면 올리지 않는다 — 클라우드에만 있는 id를 만들지 않는다.
+        if (documentsWithId.some((d, i) => d.id !== samples[i]?.id)) {
+            let written = false;
+            if (localStorage.getItem(localStorageKey) === localData) {
+                try { localStorage.setItem(localStorageKey, JSON.stringify(documentsWithId)); written = true; }
+                catch (e) { (window.logger?.warn || console.warn)('마이그레이션 id를 로컬에 쓰지 못함:', e); }
+            }
+            if (!written) return { success: false, count: 0, message: '로컬에 id를 쓰지 못해 올리지 않았습니다' };
+        }
 
         await batchSave(sampleType, year, documentsWithId);
 

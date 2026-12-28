@@ -242,11 +242,6 @@ class BaseSampleManager {
     }
 
     /**
-     * 3방향 병합. 레코드 단위로, 한쪽만 바꿨으면 바꾼 쪽, 양쪽이 다르게 바꿨으면 **다른 창(theirs)** 을 남긴다.
-     * 지운 쪽과 고친 쪽이 엇갈리면 고친 쪽을 남긴다 — 어느 쪽이든 되살림·덮어쓰기 대신 충돌로 알린다.
-     * @returns {{logs: Array, conflicts: string[]}} conflicts = 이 창의 변경을 버린 레코드 키
-     */
-    /**
      * 목록 → 레코드 키 배열. 같은 키가 또 나오면 `#2`, `#3`을 붙인다 — 같은 id 두 건(가져오기 중복)이 한 건으로 뭉개지지 않게.
      * ⚠️ 순번은 자리 기준이다. 같은 id 두 건의 순서를 바꾸거나 앞의 것을 지우면 짝이 어긋나 충돌로 잡힌다 — 사용자 조작은 거부되지만 배경 저장은 그대로 쓴다.
      */
@@ -260,17 +255,53 @@ class BaseSampleManager {
         });
     }
 
+    /** 키 순서와 무관한 문자열 — 같은 값이면 같다 (JSON.stringify는 키 순서가 바뀌면 다르다) */
+    static _canonical(v) {
+        if (v && typeof v.toJSON === 'function') v = v.toJSON();
+        if (Array.isArray(v)) return `[${v.map(x => (x === undefined ? 'null' : BaseSampleManager._canonical(x))).join(',')}]`;
+        if (v && typeof v === 'object') {
+            const keys = Object.keys(v).filter(k => v[k] !== undefined && typeof v[k] !== 'function').sort();
+            return `{${keys.map(k => `${JSON.stringify(k)}:${BaseSampleManager._canonical(v[k])}`).join(',')}}`;
+        }
+        return JSON.stringify(v) ?? 'null';
+    }
+
+    /** 병합이 「고쳤다」로 보지 않는 칸 — 클라우드 동기화가 업무 값 없이 바꾸는 것 */
+    static get SYNC_META_KEYS() { return ['syncedAt', 'updatedAt']; }
+
+    /** 업무 값만의 비교 문자열 — id(키가 이미 대조했다)와 동기화 메타데이터를 뺀다 */
+    static _body(l) {
+        if (!l || typeof l !== 'object') return BaseSampleManager._canonical(l);
+        const meta = BaseSampleManager.SYNC_META_KEYS;
+        const o = {};
+        for (const k of Object.keys(l)) if (k !== 'id' && !meta.includes(k)) o[k] = l[k];
+        return BaseSampleManager._canonical(o);
+    }
+
+    static _hasId(l) { return !!l && l.id !== undefined && l.id !== null && l.id !== ''; }
+
+    /** 남기기로 한 레코드(target)에 상대 쪽이 바꾼 동기화 메타데이터를 옮겨 준다 (제자리) */
+    static _adoptFrom(target, base, other) {
+        if (!target || !other || target === other) return;
+        const c = BaseSampleManager._canonical;
+        for (const k of BaseSampleManager.SYNC_META_KEYS) {
+            if (c(target[k]) !== c(base?.[k]) || c(other[k]) === c(base?.[k])) continue;
+            if (other[k] === undefined) delete target[k]; else target[k] = other[k];
+        }
+    }
+
+    /**
+     * 3방향 병합. 레코드 단위로, 한쪽만 바꿨으면 바꾼 쪽, 양쪽이 다르게 바꿨으면 **다른 창(theirs)** 을 남긴다.
+     * 지운 쪽과 고친 쪽이 엇갈리면 고친 쪽을 남긴다 — 어느 쪽이든 되살림·덮어쓰기 대신 충돌로 알린다.
+     * 「고쳤다」는 업무 값(_body)으로 본다 — 키 순서·syncedAt·updatedAt만 다르면 같은 레코드다.
+     * @returns {{logs: Array, conflicts: string[]}} conflicts = 이 창의 변경을 버린 레코드 키
+     */
     static mergeStoredLogs(base, mine, theirs) {
-        const keysOf = BaseSampleManager._logKeys;
-        const index = (arr) => {
-            const keys = keysOf(arr);
-            return new Map(arr.map((l, i) => [keys[i], JSON.stringify(l)]));
-        };
-        const B = index(base);
-        const T = index(theirs);
-        const theirsKeys = keysOf(theirs);
-        const theirsByKey = new Map(theirs.map((l, i) => [theirsKeys[i], l]));
-        const mineKeyList = keysOf(mine);
+        const BSM = BaseSampleManager;
+        const entries = (arr, keys) => new Map(arr.map((l, i) => [keys[i], { rec: l, body: BSM._body(l) }]));
+        const B = entries(base, BSM._logKeys(base));
+        const T = entries(theirs, BSM._logKeys(theirs));
+        const mineKeyList = BSM._logKeys(mine);
         const mineKeys = new Set();
         const logs = [];
         const conflicts = [];
@@ -279,27 +310,32 @@ class BaseSampleManager {
             const k = mineKeyList[i];
             mineKeys.add(k);
             const b = B.get(k);
-            if (b === undefined) { logs.push(m); continue; }       // 이 창이 새로 넣었다
-            const ms = JSON.stringify(m);
+            if (!b) { logs.push(m); continue; }                     // 이 창이 새로 넣었다
+            const ms = BSM._body(m);
             const t = T.get(k);
-            if (t === undefined) {                                  // 다른 창이 지웠다 — 되살리지 않는다
-                if (ms !== b) conflicts.push(k);
+            if (!t) {                                               // 다른 창이 지웠다 — 되살리지 않는다
+                if (ms !== b.body) conflicts.push(k);
                 continue;
             }
-            if (t === b || t === ms) { logs.push(m); continue; }
-            if (ms !== b) conflicts.push(k);
-            logs.push(theirsByKey.get(k));
+            if (t.body === b.body || t.body === ms) {
+                BSM._adoptFrom(m, b.rec, t.rec);
+                logs.push(m);
+                continue;
+            }
+            if (ms !== b.body) conflicts.push(k);
+            else BSM._adoptFrom(t.rec, b.rec, m);
+            logs.push(t.rec);
         }
         for (const [k, b] of B) {
             if (mineKeys.has(k)) continue;                          // 이 창이 지웠다
             const t = T.get(k);
-            if (t !== undefined && t !== b) {                       // 그새 다른 창이 고쳤다 — 지우지 않는다
+            if (t && t.body !== b.body) {                           // 그새 다른 창이 고쳤다 — 지우지 않는다
                 conflicts.push(k);
-                logs.push(theirsByKey.get(k));
+                logs.push(t.rec);
             }
         }
-        for (const [k, t] of theirsByKey) {
-            if (!B.has(k) && !mineKeys.has(k)) logs.push(t);       // 다른 창이 새로 넣었다
+        for (const [k, t] of T) {
+            if (!B.has(k) && !mineKeys.has(k)) logs.push(t.rec);    // 다른 창이 새로 넣었다
         }
         return { logs, conflicts };
     }
@@ -309,15 +345,21 @@ class BaseSampleManager {
         this._lastLogsRaw = raw;
     }
 
-    /** 저장소 문자열 → 배열. 비었으면 [], 깨졌거나 배열이 아니면 null */
-    _parseStoredLogs(raw) {
+    /**
+     * 저장소 문자열 → 배열. 비었으면 [], 깨졌거나 배열이 아니면 null.
+     * key(그 문자열을 읽은 저장소 키)를 주면 ID 없는 옛 접수에 id를 붙인다(_claimLegacyIds) — 메모리·병합에 쓰는 읽기는 반드시 준다.
+     */
+    _parseStoredLogs(raw, key = null) {
         if (raw === null || raw === undefined || raw === '') return [];
+        let parsed;
         try {
-            const parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? parsed : null;
+            parsed = JSON.parse(raw);
         } catch {
             return null;
         }
+        if (!Array.isArray(parsed)) return null;
+        if (key) this._claimLegacyIds(parsed, key);
+        return parsed;
     }
 
     /** 로드가 메모리에 거는 것과 같은 마이그레이션 — 안 걸면 마이그레이션만으로 「이 창이 고쳤다」가 된다 */
@@ -330,11 +372,49 @@ class BaseSampleManager {
         return out;
     }
 
-    /** 연도 키를 읽어 배열로 돌려주고 기준으로 기억한다 */
+    /**
+     * ID 없는 옛 접수에 무작위 id를 붙인다 (제자리). 같은 창에서 같은 기록을 다시 읽으면 같은 id다.
+     * 붙인 id는 곧바로(_readStoredLogs) 또는 다음 쓰기에서 저장소에 들어가, 다른 창은 그 id를 읽는다.
+     * 쓰기가 실패하면(용량) 이 창만 그 id를 안다 — 기준 문자열을 다시 읽어도 같은 id가 나와야 「이 창이 고쳤다」로 오인하지 않는다.
+     * 내용 해시를 쓰지 않는다: 같은 백업을 복원한 다른 PC 사본이 같은 id를 받아 클라우드 한 문서에 겹쳐 쓴다.
+     * @returns {boolean} 새로 붙였는지
+     */
+    _claimLegacyIds(arr, key) {
+        if (!this._legacyIds) this._legacyIds = new Map();
+        if (!this._legacyIds.has(key)) this._legacyIds.set(key, new Map());
+        const known = this._legacyIds.get(key);
+        const seen = new Map();
+        let claimed = false;
+        for (const l of arr) {
+            if (!l || typeof l !== 'object' || BaseSampleManager._hasId(l)) continue;
+            const body = BaseSampleManager._canonical(l);
+            const n = (seen.get(body) || 0) + 1;
+            seen.set(body, n);
+            const k = `${n}|${body}`;
+            if (!known.has(k)) known.set(k, this.generateId());
+            l.id = known.get(k);
+            claimed = true;
+        }
+        return claimed;
+    }
+
+    /**
+     * 연도 키를 읽어 배열로 돌려주고 기준으로 기억한다.
+     * ID 없는 옛 접수가 있으면 id를 붙여 곧바로 쓴다(읽은 값 그대로일 때만, 같은 동기 구간) — 뒤에 연 창이 같은 id를 읽게.
+     */
     _readStoredLogs(key) {
         const raw = localStorage.getItem(key);
         this._rememberStoredLogs(key, raw);
-        return this._parseStoredLogs(raw) || [];
+        const logs = this._parseStoredLogs(raw) || [];
+        if (!this._claimLegacyIds(logs, key) || localStorage.getItem(key) !== raw) return logs;
+        const claimedRaw = JSON.stringify(logs);
+        try {
+            localStorage.setItem(key, claimedRaw);
+            this._rememberStoredLogs(key, claimedRaw);
+        } catch (e) {
+            (window.logger?.warn || console.warn)('옛 접수 id를 저장하지 못함 — 다음 저장에서 다시 쓴다:', e);
+        }
+        return logs;
     }
 
     /** 저장소가 기준과 달라졌으면 병합 결과, 아니면(또는 기준을 모르거나 저장소 값이 깨졌으면) null */
@@ -342,23 +422,28 @@ class BaseSampleManager {
         if (this._lastLogsKey !== key) return null;
         const raw = localStorage.getItem(key);
         if (raw === this._lastLogsRaw) return null;
-        const theirs = this._parseStoredLogs(raw);
+        const theirs = this._parseStoredLogs(raw, key);
         if (!theirs) return null;   // 깨진 값은 예전처럼 덮어써 고친다
-        const base = this._parseStoredLogs(this._lastLogsRaw) || [];
+        const base = this._parseStoredLogs(this._lastLogsRaw, key) || [];
         return BaseSampleManager.mergeStoredLogs(
             this._normalizeStoredLogs(base), this.sampleLogs, this._normalizeStoredLogs(theirs));
     }
 
     /**
      * 메모리 목록을 연도 키에 쓴다 — 쓰기 직전 다른 창의 변경을 합친다.
-     * @param {{guardKeys?: Set<string>|null}} [opts] guardKeys = 이번 조작이 바꾼 레코드. 그중 하나라도 충돌하면 쓰지 않는다
-     * @returns {{ok: boolean, reason?: 'quota'|'conflict'|'error'|'stale', conflicts: string[]}}
+     * @param {{guardKeys?: Set<string>|null, replace?: boolean}} [opts] guardKeys = 이번 조작이 바꾼 레코드. 그중 하나라도 충돌하면 쓰지 않는다.
+     *        replace = 메모리 목록으로 통째 바꾼다(JSON 「대체」) — 그새 다른 창이 바꿨으면 합치지도 쓰지도 않는다
+     * @returns {{ok: boolean, reason?: 'quota'|'conflict'|'error'|'stale'|'changed', conflicts: string[]}}
      *          guardKeys 없이 부르면 용량 초과 외의 예외는 예전처럼 던진다
      */
-    _writeStoredLogs({ guardKeys = null } = {}) {
+    _writeStoredLogs({ guardKeys = null, replace = false } = {}) {
         const key = this.getStorageKey(this.selectedYear);
         // 다른 연도를 읽어 둔 채면 메모리는 그 연도의 목록이다(연도 전환의 클라우드 로드 대기 중 등) — 새 연도 키에 쓰지 않는다
         if (this._lastLogsKey != null && this._lastLogsKey !== key) return { ok: false, reason: 'stale', conflicts: [] };
+        // 대체는 합치면 다른 창의 새 접수가 조용히 남는다 — 사용자가 최신 목록을 본 뒤 다시 고르게 한다
+        if (replace && this._lastLogsKey === key && localStorage.getItem(key) !== this._lastLogsRaw) {
+            return { ok: false, reason: 'changed', conflicts: [] };
+        }
         let conflicts = [];
         const merged = this._mergeWithStored(key);
         if (merged) {
@@ -390,14 +475,14 @@ class BaseSampleManager {
         if (requireBase && this._lastLogsKey !== key) return false;
         const raw = localStorage.getItem(key);
         if (this._lastLogsKey === key && raw === this._lastLogsRaw) return false;
-        const theirs = this._parseStoredLogs(raw);
+        const theirs = this._parseStoredLogs(raw, key);
         if (!theirs) {
             (window.logger?.warn || console.warn)('접수 데이터 재읽기 실패 — 기존 데이터 유지');
             return false;
         }
         const normalized = this._normalizeStoredLogs(theirs);
         if (this._lastLogsKey === key) {
-            const base = this._normalizeStoredLogs(this._parseStoredLogs(this._lastLogsRaw) || []);
+            const base = this._normalizeStoredLogs(this._parseStoredLogs(this._lastLogsRaw, key) || []);
             this.sampleLogs = BaseSampleManager.mergeStoredLogs(base, this.sampleLogs, normalized).logs;
         } else {
             this.sampleLogs = normalized;
@@ -456,6 +541,7 @@ class BaseSampleManager {
      * @param {boolean} [opts.inputKept] 안내문에 「입력은 그대로 두었습니다」를 붙인다
      * @param {string} [opts.quotaMessage] 저장 공간 부족 안내를 바꾼다
      * @param {boolean} [opts.silent] 안내하지 않는다
+     * @param {boolean} [opts.replace] 목록을 통째 바꾼다(JSON 「대체」) — 그새 다른 창이 바꿨으면 쓰지 않는다
      * @returns {boolean} 저장소에 써졌는지. false면 메모리는 조작 전(+다른 창의 최신)으로 돌아가 있다
      */
     commitLogChange(change, opts = {}) {
@@ -463,7 +549,7 @@ class BaseSampleManager {
         // 비관적으로 시작한다 — saveLogs는 async라 쓰기 전에 던지면 거부된 promise만 남고 실패가 기록되지 않는다
         this._lastWriteFailure = { ok: false, reason: 'error', conflicts: [] };
         this._lastCommitReason = null;
-        Promise.resolve(this.saveLogs({ ...(opts.saveOptions || {}), guardKeys }))
+        Promise.resolve(this.saveLogs({ ...(opts.saveOptions || {}), guardKeys, replace: !!opts.replace }))
             .catch(e => (window.logger?.error || console.error)('저장 중 오류:', e));
         const failure = this._lastWriteFailure;
         if (!failure) return true;
@@ -481,8 +567,53 @@ class BaseSampleManager {
         return false;
     }
 
+    // ========================================
+    // 수정 폼 — 연 뒤 바뀐 값을 옛 값으로 덮지 않는다 (SLS-1-325)
+    // ========================================
+    // 폼은 연 때의 값을 들고 있다. 그 뒤 다른 창의 변경을 이 창이 들였으면(포커스 갱신·다른 저장의 병합)
+    // 저장 직전 병합도 「이 창이 고쳤다」로만 본다 — 그래서 연 때의 사본과 견준다.
+
+    _rememberEditSnapshot(records) {
+        this._editSnapshot = new Map(records.filter(Boolean).map(r => [String(r.id), JSON.parse(JSON.stringify(r))]));
+    }
+
+    /**
+     * 폼을 연 뒤 바뀐 칸을 이 저장(next)이 되돌리거나, 그새 지워진 레코드를 되살리는지.
+     * 이 창의 다른 작업(완료 토글 등)이 바꾼 칸도 next가 지금 값을 그대로 이으면 충돌이 아니다.
+     * @param {Array} next 이 저장이 남길 레코드 (id로 짝짓는다)
+     * @param {(log: Object) => boolean} [replacedScope] 이 저장이 통째로 갈아 끼우는 범위 — 연 뒤 그 안에 생긴 레코드도 충돌
+     */
+    _editWouldOverwrite(next, replacedScope = null) {
+        const snap = this._editSnapshot;
+        if (!snap || snap.size === 0) return false;
+        const c = BaseSampleManager._canonical;
+        const skip = new Set([...BaseSampleManager.SYNC_META_KEYS, 'addressVerified']);
+        const nextById = new Map(next.map(l => [String(l.id), l]));
+        for (const [id, before] of snap) {
+            const cur = this.sampleLogs.find(l => String(l.id) === id);
+            if (!cur) return true;   // 연 뒤 지워졌다 — 저장하면 되살린다
+            const n = nextById.get(id) || {};
+            for (const k of new Set([...Object.keys(before), ...Object.keys(cur), ...Object.keys(n)])) {
+                if (!skip.has(k) && c(cur[k]) !== c(before[k]) && c(n[k]) !== c(cur[k])) return true;
+            }
+        }
+        return !!replacedScope && this.sampleLogs.some(l => replacedScope(l) && !snap.has(String(l.id)));
+    }
+
+    _notifyEditOverwrite() {
+        this.showToast(
+            '수정 폼을 연 뒤 다른 창에서(또는 이 창의 다른 작업으로) 이 접수가 바뀌거나 지워져, 덮어쓰지 않도록 저장하지 않았습니다. ' +
+            '입력은 그대로 두었으니 목록에서 다시 열어 확인해 주세요.',
+            'error'
+        );
+    }
+
     _notifyChangeRejected(reason, { inputKept = false, quotaMessage = '' } = {}) {
         const kept = inputKept ? ' 입력은 그대로 두었습니다.' : '';
+        if (reason === 'changed') {
+            this.showToast('다른 창에서 그새 접수가 바뀌어 기존 데이터를 대체하지 않았습니다. 목록을 최신으로 바꿨으니 확인한 뒤 다시 불러와 주세요.', 'error');
+            return;
+        }
         if (reason === 'stale') {
             this.showToast(`연도 목록을 불러오는 중이라 저장하지 않았습니다.${kept} 목록이 바뀐 뒤 다시 시도해 주세요.`, 'error');
             return;
@@ -504,7 +635,7 @@ class BaseSampleManager {
      * 데이터 저장
      * @param {{guardKeys?: Set<string>}} [opts] commitLogChange 전용 — 주면 로컬 쓰기 실패 시 클라우드·자동저장 없이 멈춘다
      */
-    async saveLogs({ guardKeys = null } = {}) {
+    async saveLogs({ guardKeys = null, replace = false } = {}) {
         this.listViewStale = true;  // PER-5: 데이터 변경 시 목록 리렌더 필요
         this._firebaseCache.delete(this.selectedYear);  // PER-9: 캐시 무효화
         // 저장 전 hook (서브클래스에서 데이터 가공)
@@ -525,7 +656,7 @@ class BaseSampleManager {
         // 다음 로드 시 loadYearData의 클라우드 병합이 로컬을 복원한다.
         // 사용자 조작(guardKeys)은 예외 — commitLogChange가 되돌린다 (SLS-1-325).
         this._localSaveFailed = false;
-        const written = this._writeStoredLogs({ guardKeys });
+        const written = this._writeStoredLogs({ guardKeys, replace });
         if (written.ok) {
             this._lastWriteFailure = null;
             this.log('💾 로컬 저장 완료:', this.sampleLogs.length, '건');
@@ -792,7 +923,7 @@ class BaseSampleManager {
                         // SLS-1-121: fromCache(불완전 가능) 읽기에서는 cross-device 삭제를 보류하고,
                         //            클라우드에 없는 localOnly 레코드는 재업로드 대상으로 분리
                         const localRaw = localStorage.getItem(yearStorageKey);
-                        const localLogs = this._parseStoredLogs(localRaw) || [];
+                        const localLogs = this._parseStoredLogs(localRaw, yearStorageKey) || [];
                         const merged = window.SyncUtils?.mergeCloudData
                             ? window.SyncUtils.mergeCloudData(localLogs, firebaseLogs, { fromCache })
                             : { data: this.smartMerge(localLogs, firebaseLogs, { allowDeletions: !fromCache }), localOnly: [] };
@@ -1593,6 +1724,7 @@ class BaseSampleManager {
         if (!log) return;
         this.editingId = log.id;
         this.editingGroupIds = [];
+        this._rememberEditSnapshot([log]);
         this.populateCommonFields(log);
         this.populateTypeSpecificFields(log);
         this.enterEditModeUI();

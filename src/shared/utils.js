@@ -819,12 +819,41 @@ async function saveJSON(options) {
  * @returns {Array} 병합된 데이터
  */
 function mergeJSONData(currentData, loadedData, deduplicateById) {
-    if (deduplicateById) {
-        const existingIds = new Set(currentData.map(item => item.id));
-        const newData = loadedData.filter(item => !existingIds.has(item.id));
-        return [...newData, ...currentData];
+    return mergeJSONDataDetailed(currentData, loadedData, deduplicateById).data;
+}
+
+/**
+ * mergeJSONData + 새 id를 준 건수.
+ * 같은 id인데 업무 값이 다르면 다른 접수로 보고 새 id를 준다 — 중복 제거로 버리거나,
+ * 같은 id 두 건으로 남겨 클라우드 한 문서에 겹쳐 쓰지 않게 (SLS-1-325, ID 없는 옛 접수는 내용으로 id를 받는다).
+ * 같은 id에 업무 값도 같으면 예전처럼: 중복 제거면 버리고, 아니면 새 id로 더한다.
+ * @returns {{data: Array, renamed: number}}
+ */
+function mergeJSONDataDetailed(currentData, loadedData, deduplicateById) {
+    const hasId = (x) => x && x.id !== undefined && x.id !== null && x.id !== '';
+    const body = (x) => (window.BaseSampleManager ? window.BaseSampleManager._body(x) : JSON.stringify({ ...x, id: undefined }));
+    const byId = new Map(currentData.filter(hasId).map(x => [String(x.id), x]));
+    const added = [];
+    let renamed = 0;
+    for (const item of loadedData) {
+        const prev = hasId(item) ? byId.get(String(item.id)) : undefined;
+        if (!prev) {
+            if (hasId(item)) byId.set(String(item.id), item);
+            added.push(item);
+            continue;
+        }
+        const same = body(prev) === body(item);
+        if (deduplicateById && same) continue;
+        added.push({ ...item, id: generateUUID() });
+        if (!same) renamed++;
     }
-    return [...currentData, ...loadedData];
+    return { data: deduplicateById ? [...added, ...currentData] : [...currentData, ...added], renamed };
+}
+
+/** 불러오기 안내 — 새 id를 준 건이 있으면 함께 알린다 */
+function loadedToastText(count, renamed) {
+    const base = `${count}건의 데이터를 불러왔습니다.`;
+    return renamed > 0 ? `${base} 이미 있는 접수와 ID가 같은데 내용이 다른 ${renamed}건은 새 접수로 더했으니 중복인지 확인해 주세요.` : base;
 }
 
 /**
@@ -854,10 +883,13 @@ function setupJSONLoadHandler(options) {
 
             if (Array.isArray(loadedData)) {
                 const currentData = getData();
+                let renamed = 0;
                 if (currentData.length > 0 && confirm(`${loadedData.length}건의 데이터를 불러옵니다. 기존 데이터에 추가하시겠습니까?\n\n(취소 선택 시 기존 데이터를 대체합니다)`)) {
-                    setData(mergeJSONData(currentData, loadedData, deduplicateById));
+                    const merged = mergeJSONDataDetailed(currentData, loadedData, deduplicateById);
+                    renamed = merged.renamed;
+                    setData(merged.data);
                 } else {
-                    setData(loadedData);
+                    setData(loadedData, currentData.length > 0 ? { replace: true } : {});
                 }
                 // false = 저장소에 쓰지 못해 되돌렸다(안내는 saveData 쪽이 했다) — 불러왔다고 하지 않는다 (SLS-1-325)
                 if (saveData() === false) {
@@ -866,7 +898,7 @@ function setupJSONLoadHandler(options) {
                     return;
                 }
                 renderData();
-                if (showToast) showToast(`${loadedData.length}건의 데이터를 불러왔습니다.`, 'success');
+                if (showToast) showToast(loadedToastText(loadedData.length, renamed), renamed > 0 ? 'warning' : 'success');
             } else {
                 if (showToast) showToast('파일 형식이 올바르지 않습니다.', 'error');
             }
@@ -906,10 +938,13 @@ function setupElectronLoadHandler(options) {
 
             if (Array.isArray(loadedData)) {
                 const currentData = getData();
+                let renamed = 0;
                 if (currentData.length > 0 && confirm(`${loadedData.length}건의 데이터를 불러옵니다. 기존 데이터에 추가하시겠습니까?\n\n(취소 선택 시 기존 데이터를 대체합니다)`)) {
-                    setData(mergeJSONData(currentData, loadedData, deduplicateById));
+                    const merged = mergeJSONDataDetailed(currentData, loadedData, deduplicateById);
+                    renamed = merged.renamed;
+                    setData(merged.data);
                 } else {
-                    setData(loadedData);
+                    setData(loadedData, currentData.length > 0 ? { replace: true } : {});
                 }
                 // false = 저장소에 쓰지 못해 되돌렸다(안내는 saveData 쪽이 했다) — 불러왔다고 하지 않는다 (SLS-1-325)
                 if (saveData() === false) {
@@ -917,7 +952,7 @@ function setupElectronLoadHandler(options) {
                     return;
                 }
                 renderData();
-                if (showToast) showToast(`${loadedData.length}건의 데이터를 불러왔습니다.`, 'success');
+                if (showToast) showToast(loadedToastText(loadedData.length, renamed), renamed > 0 ? 'warning' : 'success');
             } else {
                 if (showToast) showToast('파일 형식이 올바르지 않습니다.', 'error');
             }
@@ -987,6 +1022,7 @@ window.SampleUtils = {
     // JSON 저장/불러오기
     saveJSON,
     mergeJSONData,
+    mergeJSONDataDetailed,
     setupJSONLoadHandler,
     setupElectronLoadHandler,
     setupJSONSaveHandler,

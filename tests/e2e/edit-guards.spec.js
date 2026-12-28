@@ -95,14 +95,20 @@ test.describe('B4 — 수정 중 JSON 병합', () => {
         expect(await editState(page)).toMatchObject({ log: null, group: null, btn: false });
     });
 
-    test('자료형만 다른 같은 id(1 과 "1")가 붙으면 수정을 취소한다 — 폼 값이 가져온 기록을 덮지 않게', async ({ page }) => {
+    test('자료형만 다른 같은 id(1 과 "1")로 내용이 다른 기록을 가져오면 새 id로 들어와 수정과 겹치지 않는다', async ({ page }) => {
+        // SLS-1-325: 같은 id에 내용이 다르면 가져오기가 새 id를 준다(클라우드 문서는 String(id)라 1 과 "1"이 한 문서다)
         await openSoil(page, [rec('1', '5')]);
         await page.locator('#logTableBody tr[data-id="1"] .btn-edit').first().click();
         await page.fill('#phoneNumber', '010-1111-3333');
         await importJson(page, [rec(1, '40', { groupId: 'G-other', phoneNumber: '010-9999-0000' })]);
         await expect.poll(async () => (await stored(page)).length).toBe(2);
-        expect(await editState(page)).toMatchObject({ log: null, group: null, btn: false });
-        expect(await stored(page)).toContainEqual(['1', 'number', '40', '010-9999-0000']);
+        const imported = (await stored(page)).find((r) => r[2] === '40');
+        expect(imported[0]).not.toBe('1');
+        expect(imported[3]).toBe('010-9999-0000');
+        expect(await editState(page)).toMatchObject({ log: '1', btn: true });
+        await page.click('#navSubmitBtn');
+        await expect.poll(async () => (await stored(page)).find((r) => r[0] === '1')?.[3]).toBe('010-1111-3333');
+        expect((await stored(page)).find((r) => r[2] === '40')?.[3]).toBe('010-9999-0000');
     });
 });
 

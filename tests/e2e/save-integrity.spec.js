@@ -303,3 +303,186 @@ test.describe('토양 — 저장이 실패하면 성공 안내·입력 초기화
         expect(await page.evaluate(() => /** @type {any} */ (window).__cloudCalls)).toBe(0);
     });
 });
+
+// ---------------------------------------------------------------- 2차 리뷰 (SLS-1-325 R2)
+
+/** JSON 파일을 불러오며 「기존 데이터에 추가?」 확인창에서 취소(= 대체)를 고른다 */
+async function loadJsonReplacing(page, rows) {
+    await page.setInputFiles('#loadJsonInput', {
+        name: 'synthetic.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ data: rows })),
+    });
+}
+
+test.describe('JSON 「기존 데이터 대체」 — 다른 창의 새 접수를 조용히 남기지 않는다', () => {
+    test('퇴비: 다른 창이 그새 접수했으면 대체하지 않고 알린다, 다시 고르면 대체된다', async ({ page }) => {
+        page.on('dialog', (d) => d.dismiss().catch(() => {}));   // 확인창 취소 = 대체 (openCompost의 accept보다 먼저 걸린다)
+        await stale(page);
+        await openCompost(page, [compostRow(1)]);
+        await otherWindowWrites(page, `return [...logs, { id: 'other-2', receptionNumber: '2', name: '다른창(가명)', sampleType: '가축분퇴비', isComplete: false }]`);
+
+        await loadJsonReplacing(page, [compostRow(9)]);
+        await expect(page.locator('.toast', { hasText: '대체하지 않았습니다' }).first()).toBeVisible();
+        await expect(page.locator('.toast').filter({ hasText: '데이터를 불러왔습니다' })).toHaveCount(0);
+        expect((await compostStored(page)).map((l) => l.id).sort()).toEqual(['c-1', 'other-2']);
+
+        await loadJsonReplacing(page, [compostRow(9)]);   // 최신 목록을 본 뒤 다시 대체
+        await expect(page.locator('.toast', { hasText: '데이터를 불러왔습니다' }).first()).toBeVisible();
+        expect((await compostStored(page)).map((l) => l.id)).toEqual(['c-9']);
+    });
+
+    test('토양: 다른 창이 그새 접수했으면 대체하지 않고 알린다', async ({ page }) => {
+        page.on('dialog', (d) => d.dismiss().catch(() => {}));
+        await openSoil(page, [soilRow('s1', '1')]);
+        await page.evaluate((k) => {
+            const logs = JSON.parse(localStorage.getItem(k) || '[]');
+            localStorage.setItem(k, JSON.stringify([...logs, { ...logs[0], id: 'other-2', receptionNumber: '2', groupId: 'G-o2' }]));
+        }, soilKey);
+
+        await loadJsonReplacing(page, [soilRow('s9', '9')]);
+        await expect(page.locator('.toast', { hasText: '대체하지 않았습니다' }).first()).toBeVisible();
+        expect((await soilStored(page)).map((l) => l.id).sort()).toEqual(['other-2', 's1']);
+    });
+});
+
+test.describe('수정 폼 — 폼을 연 뒤 다른 창이 고친 값을 옛 값으로 덮지 않는다', () => {
+    test('퇴비: 폼을 연 뒤 다른 창이 농장명을 고치고 이 창이 그걸 받아도, 이 창의 수정은 덮지 않고 알린다', async ({ page }) => {
+        await stale(page);
+        await openCompost(page, [compostRow(1)]);
+        await page.evaluate(() => /** @type {any} */ (window).compostManager.editSample('c-1'));
+        await otherWindowWrites(page, `return logs.map((l) => ({ ...l, farmName: '다른창이고침', updatedAt: new Date().toISOString() }))`);
+        await page.evaluate(() => /** @type {any} */ (window).compostManager.refreshFromStorage());   // focus 갱신
+        await page.fill('#name', '이창이고침(가명)');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '수정 폼을 연 뒤' }).first()).toBeVisible();
+        await expect(page.locator('.toast').filter({ hasText: '수정이 완료되었습니다' })).toHaveCount(0);
+        await expect(page.locator('#name')).toHaveValue('이창이고침(가명)');
+        const [row] = await compostStored(page);
+        expect(row.farmName).toBe('다른창이고침');
+        expect(row.name).toBe('시드1(가명)');
+    });
+
+    test('퇴비: 이 창의 다른 작업(완료 토글)만 있었으면 수정은 저장된다', async ({ page }) => {
+        await stale(page);
+        await openCompost(page, [compostRow(1)]);
+        await page.evaluate(() => {
+            const m = /** @type {any} */ (window).compostManager;
+            m.editSample('c-1');
+            m.toggleComplete('c-1');
+        });
+        await page.fill('#name', '이창이고침(가명)');
+        await page.click('#navSubmitBtn');
+        await expect(page.locator('.toast', { hasText: '수정이 완료되었습니다' }).first()).toBeVisible();
+        const [row] = await compostStored(page);
+        expect(row.name).toBe('이창이고침(가명)');
+        expect(row.isComplete).toBe(true);
+    });
+
+    test('토양 단건: 폼을 연 뒤 다른 창이 성명을 고치고 이 창이 다른 저장으로 그걸 받아도 덮지 않는다', async ({ page }) => {
+        await openSoil(page, [soilRow('s1', '1'), soilRow('s2', '2')]);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.editSample('s1'));
+        await page.evaluate((k) => {
+            const logs = JSON.parse(localStorage.getItem(k) || '[]').map((l) => l.id === 's1' ? { ...l, name: '다른창이름(가명)' } : l);
+            localStorage.setItem(k, JSON.stringify(logs));
+        }, soilKey);
+        await page.evaluate(() => {   // 이 창의 다른 저장이 다른 창의 변경을 들인다
+            const m = /** @type {any} */ (window).soilManager;
+            const change = m.beginLogChange();
+            m.sampleLogs.find((l) => l.id === 's2').isComplete = true;
+            m.persistRecords([m.sampleLogs.find((l) => l.id === 's2')], change);
+        });
+        expect((await page.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs.find((l) => l.id === 's1').name))).toBe('다른창이름(가명)');
+        await page.fill('#note', '이창비고');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '수정 폼을 연 뒤' }).first()).toBeVisible();
+        const s1 = (await soilStored(page)).find((l) => l.id === 's1');
+        expect(s1.name).toBe('다른창이름(가명)');
+        expect(s1.note).toBe('');
+    });
+
+    test('토양 그룹: 폼을 연 뒤 다른 창이 그룹의 한 건을 완료로 바꿨으면 그 값을 되돌리지 않는다', async ({ page }) => {
+        const g = { groupId: 'G-1', totalParcels: 2 };
+        await openSoil(page, [soilRow('g1', '1', { ...g, parcelIndex: 1 }), soilRow('g2', '2', { ...g, parcelIndex: 2,
+            parcels: [{ id: 'p-g2', lotAddress: '내성리 6', isMountain: false, subLots: [], crops: [{ name: '배추', area: '50', unit: 'm2' }], category: '밭', purpose: '일반재배', note: '' }],
+            lotAddress: '내성리 6', area: '50', cropsDisplay: '배추' })]);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.editSample('g1'));
+        await page.evaluate((k) => {
+            const logs = JSON.parse(localStorage.getItem(k) || '[]').map((l) => l.id === 'g2' ? { ...l, isComplete: true } : l);
+            localStorage.setItem(k, JSON.stringify(logs));
+        }, soilKey);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.absorbStoredLogs());
+        await page.fill('#note', '이창비고');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '수정 폼을 연 뒤' }).first()).toBeVisible();
+        const g2 = (await soilStored(page)).find((l) => l.id === 'g2');
+        expect(g2.isComplete).toBe(true);
+    });
+});
+
+test.describe('수정 폼 — 결과를 옮기는 사이 다른 창이 지운 접수를 되살리지 않는다', () => {
+    /** 결과 이동이 시작된 뒤(앞의 확인을 지난 뒤) 다른 창이 id를 지운다 */
+    const deleteDuringMove = (page, id) => page.evaluate(([k, target]) => {
+        const m = /** @type {any} */ (window).soilManager;
+        const orig = m._moveResultsFor.bind(m);
+        m._moveResultsFor = async (...args) => {
+            const logs = JSON.parse(localStorage.getItem(k) || '[]').filter((l) => l.id !== target);
+            localStorage.setItem(k, JSON.stringify(logs));
+            return orig(...args);
+        };
+    }, [soilKey, id]);
+
+    test('토양 단건: 저장하지 않고 알린다', async ({ page }) => {
+        await openSoil(page, [soilRow('s1', '1'), soilRow('s2', '2')]);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.editSample('s1'));
+        await deleteDuringMove(page, 's1');
+        await page.fill('#note', '이창비고');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '수정 폼을 연 뒤' }).first()).toBeVisible();
+        await expect(page.locator('.toast').filter({ hasText: '수정이 완료되었습니다' })).toHaveCount(0);
+        expect((await soilStored(page)).map((l) => l.id)).toEqual(['s2']);
+    });
+
+    test('토양 그룹: 지운 한 건을 되살리지 않는다', async ({ page }) => {
+        const g = { groupId: 'G-1', totalParcels: 2 };
+        await openSoil(page, [soilRow('g1', '1', { ...g, parcelIndex: 1 }), soilRow('g2', '2', { ...g, parcelIndex: 2,
+            parcels: [{ id: 'p-g2', lotAddress: '내성리 6', isMountain: false, subLots: [], crops: [{ name: '배추', area: '50', unit: 'm2' }], category: '밭', purpose: '일반재배', note: '' }],
+            lotAddress: '내성리 6', area: '50', cropsDisplay: '배추' })]);
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.editSample('g1'));
+        await deleteDuringMove(page, 'g2');
+        await page.fill('#note', '이창비고');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '수정 폼을 연 뒤' }).first()).toBeVisible();
+        await expect(page.locator('.toast').filter({ hasText: '수정되었습니다' })).toHaveCount(0);
+        const rows = await soilStored(page);
+        expect(rows.map((l) => l.id)).toEqual(['g1']);
+        expect(rows[0].note).toBe('');
+    });
+});
+
+test.describe('JSON 「추가」 — 같은 ID인데 내용이 다른 접수를 버리거나 겹쳐 쓰지 않는다', () => {
+    test('토양(중복 제거): 같은 ID·다른 내용은 새 접수로 더하고 알린다, 같은 내용은 버린다', async ({ page }) => {
+        await openSoil(page, [soilRow('s1', '1'), soilRow('s2', '2')]);
+        const [s1, s2] = await soilStored(page);
+        await loadJsonReplacing(page, [{ ...s1, name: '다른대장(가명)' }, s2]);
+        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
+        const rows = await soilStored(page);
+        expect(rows).toHaveLength(3);
+        expect(new Set(rows.map((l) => l.id)).size).toBe(3);
+        expect(rows.filter((l) => l.receptionNumber === '1').map((l) => l.name).sort()).toEqual([s1.name, '다른대장(가명)'].sort());
+    });
+
+    test('퇴비(중복 제거 없음): 같은 ID 두 건으로 남기지 않는다', async ({ page }) => {
+        await stale(page);
+        await openCompost(page, [compostRow(1)]);
+        const [c1] = await compostStored(page);
+        await loadJsonReplacing(page, [{ ...c1, farmName: '다른대장농장' }]);
+        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
+        const rows = await compostStored(page);
+        expect(rows).toHaveLength(2);
+        expect(new Set(rows.map((l) => l.id)).size).toBe(2);
+    });
+});

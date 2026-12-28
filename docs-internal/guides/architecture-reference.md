@@ -51,6 +51,15 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
   `commitLogChange(change)`가 `false`면 성공 안내·입력 초기화·클라우드 호출을 하지 않는다(메모리는 이미 되돌아가 있다).
   토양은 `persistRecords(records, change)`가 같은 일을 한다.
 - 같은 레코드를 양쪽 창이 고치면 다른 창의 것을 남기고 알린다. 다른 PC(저장소가 따로)는 이 규칙이 닿지 않는다.
+- 「고쳤다」는 업무 값으로 본다 — 키 순서와 `syncedAt`·`updatedAt`(클라우드 동기화가 바꾸는 칸)은 비교에서 뺀다.
+- 목록을 통째로 바꾸는 조작(JSON 「대체」)은 `commitLogChange(change, { replace: true })` — 합치면 다른 창의 새 접수가 남는다.
+- 수정 폼을 여는 곳은 `_rememberEditSnapshot(records)`, 저장은 `absorbStoredLogs({ requireBase: true })` 뒤
+  `_editWouldOverwrite(next)`가 참이면 쓰지 않고 알린다 — 연 뒤 들인 다른 창의 변경은 병합이 「이 창이 고쳤다」로 본다.
+  기다림(await) 뒤에는 다시 들이고 다시 확인한다 — 그사이 지워진 접수를 되살리지 않게.
+- 저장소 문자열은 `_parseStoredLogs(raw, key)`로 읽는다 — ID 없는 옛 접수에 무작위 id를 붙이고(같은 창은 다시 읽어도 같은 id),
+  메모리로 읽는 `_readStoredLogs`는 그 id를 곧바로 쓴다. 내용 해시 id는 쓰지 않는다 — 같은 백업을 복원한 다른 PC 사본이 같은 id를 받아 클라우드 한 문서에 겹쳐 쓴다.
+- JSON 「추가」(`mergeJSONDataDetailed`)는 같은 id(`String` 비교)라도 업무 값이 다르면 새 id로 더한다 — 버리거나 같은 id 두 건으로 두지 않는다.
+- 기다린 뒤(await) 클라우드에 올리면 시작할 때의 연도를 넘긴다(`firebaseSaveRecords(logs, year)`) — 그사이 연도를 바꿀 수 있다.
 
 ### Shared Modules (src/shared/)
 

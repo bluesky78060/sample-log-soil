@@ -536,10 +536,10 @@ class CompostSampleManager extends window.BaseSampleManager {
 
         if (this.editingId) {
             // === 수정 모드 ===
+            this.absorbStoredLogs({ requireBase: true });   // 연 뒤 다른 창이 바꾼 것까지 보고 판단한다
             const log = this.sampleLogs.find(l => l.id === this.editingId);
-            const change = this.beginLogChange();
             if (log) {
-                Object.assign(log, this.collectCommonFormData(formData), {
+                const patch = Object.assign(this.collectCommonFormData(formData), {
                     receptionNumber: formData.get('receptionNumber'),
                     farmName: formData.get('farmName'),
                     farmAddress: formData.get('farmAddressFull'),
@@ -557,6 +557,12 @@ class CompostSampleManager extends window.BaseSampleManager {
                     heuktoramOptionalConsent: this._heuktoramConsentOf(formData),
                     updatedAt: new Date().toISOString()
                 });
+                if (this._editWouldOverwrite([{ ...log, ...patch }])) {
+                    this._notifyEditOverwrite();
+                    return;
+                }
+                const change = this.beginLogChange();
+                Object.assign(log, patch);
 
                 // 못 쓰면 수정 전으로 되돌리고 폼을 남긴다 (SLS-1-325)
                 if (!this.commitLogChange(change, { inputKept: true })) return;
@@ -2449,7 +2455,8 @@ class CompostSampleManager extends window.BaseSampleManager {
     setupJSONHandlers() {
         const jsonHandlerOptions = {
             getData: () => this.sampleLogs,
-            setData: (data) => {
+            setData: (data, { replace = false } = {}) => {
+                this._jsonImportReplace = replace;
                 // 고치던 폼은 옛 기록 기준이다 — 가져오기가 그 기록을 바꿨으면 저장할 때 가져온 기록을 폼 값으로 덮는다
                 const touched = this._importTouchesEdit(data);
                 this._jsonImportChange = this.beginLogChange();
@@ -2463,7 +2470,7 @@ class CompostSampleManager extends window.BaseSampleManager {
             saveData: () => {
                 const change = this._jsonImportChange;
                 this._jsonImportChange = null;
-                return this.commitLogChange(change); // false = 가져오지 않은 것으로 되돌렸다 (SLS-1-325)
+                return this.commitLogChange(change, { replace: this._jsonImportReplace }); // false = 가져오지 않은 것으로 되돌렸다 (SLS-1-325)
             },
             renderData: () => this.filterAndRenderLogs(),
             showToast: window.showToast

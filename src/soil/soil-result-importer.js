@@ -2245,7 +2245,7 @@
             const p = this._state.preview;
             if (!p) return;
             const mgr = window.soilManager;
-            if (!mgr || typeof mgr.addImportedRecord !== 'function') {
+            if (!mgr || typeof mgr.addImportedRecord !== 'function' || typeof mgr.beginImportBatch !== 'function') {
                 toast('접수 매니저가 준비되지 않았습니다. 잠시 후 다시 시도하세요.', 'error');
                 return;
             }
@@ -2272,11 +2272,13 @@
                 }
             }
 
-            let applied = 0, failed = 0;
+            let applied = 0, failed = 0, rejected = false;
             for (const it of p.items) {
                 if (it.status === 'err' || it.status === 'sub') continue;
                 if (it.status === 'dup' && it.skip) continue;
                 if (it.member?.role === 'crop') continue;
+                const batch = mgr.beginImportBatch();
+                const groupSize = 1 + ((it.member?.group && cropsOf.get(it.member.group)) || []).length;
                 try {
                     const rec = { ...it.rec };
                     // 자동부여 행은 receptionNumber 생략 → 매니저가 부여
@@ -2297,23 +2299,37 @@
                         rec.subLots = (subLotsOf.get(g) || []).sort((a, b) => a.k - b.k).map(({ k: _k, ...lot }) => lot);
                         if (g.cropSplitCount > 1) { rec.cropIndex = 1; rec.cropSplitCount = g.cropSplitCount; }
                     }
-                    const saved = mgr.addImportedRecord(rec);
-                    applied++;
+                    const saved = mgr.addImportedRecord(rec, batch);
                     for (const c of (g && cropsOf.get(g)) || []) {
                         const sib = { ...c.rec, receptionNumber: `${saved.receptionNumber}-${c.member.k}`,
                             groupId: saved.groupId, sampleBundleId: saved.sampleBundleId,
                             parcelIndex: saved.parcelIndex, totalParcels: saved.totalParcels,
                             cropIndex: c.member.k + 1, cropSplitCount: g.cropSplitCount, subLots: [] };
                         delete sib.sampleBundle;
-                        mgr.addImportedRecord(sib);
-                        applied++;
+                        mgr.addImportedRecord(sib, batch);
                     }
+                    mgr.commitImportBatch(batch);   // 대표와 형제를 한 번에 — 반쯤 저장된 그룹을 남기지 않는다
+                    applied += batch.records.length;
                 } catch (err) {
-                    failed++;
+                    if (!err?.saveRejected) mgr.abortImportBatch(batch);   // 거부는 commitLogChange가 이미 되돌렸다
+                    if (batch.committed) applied += batch.records.length; else failed += groupSize;
                     logErr('가져오기 레코드 저장 실패:', err, it.rec);
+                    // 저장소가 가득 찼거나 다른 창과 부딪혔다 — 나머지도 같은 이유로 실패한다 (SLS-1-325)
+                    if (err?.saveRejected) { rejected = true; break; }
                 }
             }
 
+            if (rejected) {
+                const why = {
+                    stale: '연도 목록을 불러오는 중이라',
+                    conflict: '다른 창과 겹쳐',
+                    quota: '저장 공간이 부족해',
+                }[mgr._lastCommitReason] || '브라우저 저장소에 쓸 수 없어';
+                toast(`${why} ${applied}건만 가져오고 멈췄습니다. 나머지는 저장되지 않았습니다. ` +
+                    '이 화면의 JSON 저장으로 백업하고 설정에서 오래된 연도 데이터를 정리한 뒤, 가져온 건을 확인하고 다시 시도해 주세요.', 'error');
+                this.close();
+                return;
+            }
             const parts = [`✅ ${applied}건 가져오기 완료`];
             if (p.stats.dup > 0) parts.push(`중복 ${p.stats.dup}건`);
             if (p.stats.err > 0) parts.push(`오류 ${p.stats.err}건`);

@@ -859,7 +859,12 @@ function setupJSONLoadHandler(options) {
                 } else {
                     setData(loadedData);
                 }
-                saveData();
+                // false = 저장소에 쓰지 못해 되돌렸다(안내는 saveData 쪽이 했다) — 불러왔다고 하지 않는다 (SLS-1-325)
+                if (saveData() === false) {
+                    renderData();
+                    inputElement.value = '';
+                    return;
+                }
                 renderData();
                 if (showToast) showToast(`${loadedData.length}건의 데이터를 불러왔습니다.`, 'success');
             } else {
@@ -906,7 +911,11 @@ function setupElectronLoadHandler(options) {
                 } else {
                     setData(loadedData);
                 }
-                saveData();
+                // false = 저장소에 쓰지 못해 되돌렸다(안내는 saveData 쪽이 했다) — 불러왔다고 하지 않는다 (SLS-1-325)
+                if (saveData() === false) {
+                    renderData();
+                    return;
+                }
                 renderData();
                 if (showToast) showToast(`${loadedData.length}건의 데이터를 불러왔습니다.`, 'success');
             } else {

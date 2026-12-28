@@ -29,6 +29,21 @@
      */
     const NOT_FOR_LIQUID_PRESCRIPTION = Object.freeze(['닭·오리 등', '닭', '오리', '닭/오리']);
 
+    /**
+     * 같은 것을 가리키는 옛 표기 (SLS-1-325). 저장된 값은 바꾸지 않고 집계·표시에서만 합친다 —
+     * 통계가 `가축분액비`·`닭/오리`를 키로 세어 저장값 `가축분뇨발효액`·`닭·오리 등`이 0 막대와 별도 막대로 갈렸다.
+     */
+    const SAMPLE_TYPE_ALIASES = Object.freeze({ '가축분액비': LIQUID });
+    const CHICKEN = '닭·오리 등';
+    const ANIMAL_TYPE_ALIASES = Object.freeze({ '닭/오리': CHICKEN, '닭': CHICKEN, '오리': CHICKEN });
+
+    const canonical = (aliases) => (value) => {
+        const v = typeof value === 'string' ? value.trim() : value;
+        return Object.prototype.hasOwnProperty.call(aliases, v) ? aliases[v] : v;
+    };
+    const canonicalSampleType = canonical(SAMPLE_TYPE_ALIASES);
+    const canonicalAnimalType = canonical(ANIMAL_TYPE_ALIASES);
+
     /** 액비로 접수해도 되는 축종인지에 대한 안내문. 문제 없으면 빈 문자열 */
     function liquidAnimalNotice(animalType) {
         if (!NOT_FOR_LIQUID_PRESCRIPTION.includes(animalType)) return '';
@@ -109,5 +124,6 @@
     window.CompostPair = {
         COMPOST, LIQUID, LIQUID_FIELDS, NOT_FOR_LIQUID_PRESCRIPTION,
         liquidAnimalNotice, parseReceptionNumber, pairNumbers, findNumberConflicts, buildPair,
+        canonicalSampleType, canonicalAnimalType,
     };
 })();

@@ -222,17 +222,294 @@ class BaseSampleManager {
         }
     }
 
+    // ========================================
+    // 저장소 쓰기 — 다른 창과 합치기 (SLS-1-325)
+    // ========================================
+    // 같은 PC의 다른 창(다른 접수 창·설정·퇴비 분석 창)도 같은 키에 쓴다. 메모리 목록을 통째로 쓰면
+    // 그 창이 그새 저장한 접수를 지우고, 지운 접수를 되살린다. 그래서 쓰기 직전에 다시 읽어
+    // 「이 창이 마지막으로 읽거나 쓴 값」(_lastLogsKey/_lastLogsRaw)을 기준으로 3방향으로 합친다.
+    // ⚠️ 기준은 다시 읽은 값이 아니라 **이 창이 실제로 읽거나 쓴 그 문자열**이어야 한다 — 쓰고 나서
+    //    다시 읽으면 그 사이 다른 창이 쓴 것을 「알던 것」으로 삼아 다음 저장에서 지운다.
+    // 다른 PC는 저장소가 따로라 여기서 막지 못한다(클라우드 병합 몫).
+
+    static _isQuotaError(e) {
+        return e?.name === 'QuotaExceededError' || e?.code === 22;
+    }
+
+    static _logKey(log) {
+        return (log && log.id !== undefined && log.id !== null && log.id !== '')
+            ? `id:${String(log.id)}` : `json:${JSON.stringify(log)}`;
+    }
+
+    /**
+     * 3방향 병합. 레코드 단위로, 한쪽만 바꿨으면 바꾼 쪽, 양쪽이 다르게 바꿨으면 **다른 창(theirs)** 을 남긴다.
+     * 지운 쪽과 고친 쪽이 엇갈리면 고친 쪽을 남긴다 — 어느 쪽이든 되살림·덮어쓰기 대신 충돌로 알린다.
+     * @returns {{logs: Array, conflicts: string[]}} conflicts = 이 창의 변경을 버린 레코드 키
+     */
+    /**
+     * 목록 → 레코드 키 배열. 같은 키가 또 나오면 `#2`, `#3`을 붙인다 — 같은 id 두 건(가져오기 중복)이 한 건으로 뭉개지지 않게.
+     * ⚠️ 순번은 자리 기준이다. 같은 id 두 건의 순서를 바꾸거나 앞의 것을 지우면 짝이 어긋나 충돌로 잡힌다 — 사용자 조작은 거부되지만 배경 저장은 그대로 쓴다.
+     */
+    static _logKeys(arr) {
+        const seen = new Map();
+        return arr.map(l => {
+            const k = BaseSampleManager._logKey(l);
+            const n = (seen.get(k) || 0) + 1;
+            seen.set(k, n);
+            return n === 1 ? k : `${k}#${n}`;
+        });
+    }
+
+    static mergeStoredLogs(base, mine, theirs) {
+        const keysOf = BaseSampleManager._logKeys;
+        const index = (arr) => {
+            const keys = keysOf(arr);
+            return new Map(arr.map((l, i) => [keys[i], JSON.stringify(l)]));
+        };
+        const B = index(base);
+        const T = index(theirs);
+        const theirsKeys = keysOf(theirs);
+        const theirsByKey = new Map(theirs.map((l, i) => [theirsKeys[i], l]));
+        const mineKeyList = keysOf(mine);
+        const mineKeys = new Set();
+        const logs = [];
+        const conflicts = [];
+
+        for (const [i, m] of mine.entries()) {
+            const k = mineKeyList[i];
+            mineKeys.add(k);
+            const b = B.get(k);
+            if (b === undefined) { logs.push(m); continue; }       // 이 창이 새로 넣었다
+            const ms = JSON.stringify(m);
+            const t = T.get(k);
+            if (t === undefined) {                                  // 다른 창이 지웠다 — 되살리지 않는다
+                if (ms !== b) conflicts.push(k);
+                continue;
+            }
+            if (t === b || t === ms) { logs.push(m); continue; }
+            if (ms !== b) conflicts.push(k);
+            logs.push(theirsByKey.get(k));
+        }
+        for (const [k, b] of B) {
+            if (mineKeys.has(k)) continue;                          // 이 창이 지웠다
+            const t = T.get(k);
+            if (t !== undefined && t !== b) {                       // 그새 다른 창이 고쳤다 — 지우지 않는다
+                conflicts.push(k);
+                logs.push(theirsByKey.get(k));
+            }
+        }
+        for (const [k, t] of theirsByKey) {
+            if (!B.has(k) && !mineKeys.has(k)) logs.push(t);       // 다른 창이 새로 넣었다
+        }
+        return { logs, conflicts };
+    }
+
+    _rememberStoredLogs(key, raw) {
+        this._lastLogsKey = key;
+        this._lastLogsRaw = raw;
+    }
+
+    /** 저장소 문자열 → 배열. 비었으면 [], 깨졌거나 배열이 아니면 null */
+    _parseStoredLogs(raw) {
+        if (raw === null || raw === undefined || raw === '') return [];
+        try {
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** 로드가 메모리에 거는 것과 같은 마이그레이션 — 안 걸면 마이그레이션만으로 「이 창이 고쳤다」가 된다 */
+    _normalizeStoredLogs(logs) {
+        let out = this.migrateCompletedField(logs);
+        for (const migrate of this.getAdditionalMigrations()) {
+            const r = migrate(out);
+            if (r) out = r;
+        }
+        return out;
+    }
+
+    /** 연도 키를 읽어 배열로 돌려주고 기준으로 기억한다 */
+    _readStoredLogs(key) {
+        const raw = localStorage.getItem(key);
+        this._rememberStoredLogs(key, raw);
+        return this._parseStoredLogs(raw) || [];
+    }
+
+    /** 저장소가 기준과 달라졌으면 병합 결과, 아니면(또는 기준을 모르거나 저장소 값이 깨졌으면) null */
+    _mergeWithStored(key) {
+        if (this._lastLogsKey !== key) return null;
+        const raw = localStorage.getItem(key);
+        if (raw === this._lastLogsRaw) return null;
+        const theirs = this._parseStoredLogs(raw);
+        if (!theirs) return null;   // 깨진 값은 예전처럼 덮어써 고친다
+        const base = this._parseStoredLogs(this._lastLogsRaw) || [];
+        return BaseSampleManager.mergeStoredLogs(
+            this._normalizeStoredLogs(base), this.sampleLogs, this._normalizeStoredLogs(theirs));
+    }
+
+    /**
+     * 메모리 목록을 연도 키에 쓴다 — 쓰기 직전 다른 창의 변경을 합친다.
+     * @param {{guardKeys?: Set<string>|null}} [opts] guardKeys = 이번 조작이 바꾼 레코드. 그중 하나라도 충돌하면 쓰지 않는다
+     * @returns {{ok: boolean, reason?: 'quota'|'conflict'|'error'|'stale', conflicts: string[]}}
+     *          guardKeys 없이 부르면 용량 초과 외의 예외는 예전처럼 던진다
+     */
+    _writeStoredLogs({ guardKeys = null } = {}) {
+        const key = this.getStorageKey(this.selectedYear);
+        // 다른 연도를 읽어 둔 채면 메모리는 그 연도의 목록이다(연도 전환의 클라우드 로드 대기 중 등) — 새 연도 키에 쓰지 않는다
+        if (this._lastLogsKey != null && this._lastLogsKey !== key) return { ok: false, reason: 'stale', conflicts: [] };
+        let conflicts = [];
+        const merged = this._mergeWithStored(key);
+        if (merged) {
+            conflicts = merged.conflicts;
+            if (guardKeys && conflicts.some(k => guardKeys.has(k))) return { ok: false, reason: 'conflict', conflicts };
+            this.sampleLogs = merged.logs;
+        }
+        const raw = JSON.stringify(this.sampleLogs);
+        try {
+            localStorage.setItem(key, raw);
+        } catch (e) {
+            const quota = BaseSampleManager._isQuotaError(e);
+            if (!quota && !guardKeys) throw e;
+            (window.logger?.warn || console.warn)('localStorage 저장 실패:', e);
+            return { ok: false, reason: quota ? 'quota' : 'error', conflicts };
+        }
+        this._rememberStoredLogs(key, raw);
+        return { ok: true, conflicts };
+    }
+
+    /**
+     * 다른 창이 쓴 것을 메모리에 들인다(쓰지 않는다). 기준을 모르면 저장소 값을 그대로 들인다.
+     * @param {{requireBase?: boolean}} [opts] true = 기준을 모르면 아무것도 하지 않는다 — 메모리에만 있는 것
+     *        (용량 초과로 못 쓴 자동저장 복원본 등)을 저장소 값으로 지우지 않으려면 이쪽이다
+     * @returns {boolean} 메모리가 바뀌었는지
+     */
+    absorbStoredLogs({ requireBase = false } = {}) {
+        const key = this.getStorageKey(this.selectedYear);
+        if (requireBase && this._lastLogsKey !== key) return false;
+        const raw = localStorage.getItem(key);
+        if (this._lastLogsKey === key && raw === this._lastLogsRaw) return false;
+        const theirs = this._parseStoredLogs(raw);
+        if (!theirs) {
+            (window.logger?.warn || console.warn)('접수 데이터 재읽기 실패 — 기존 데이터 유지');
+            return false;
+        }
+        const normalized = this._normalizeStoredLogs(theirs);
+        if (this._lastLogsKey === key) {
+            const base = this._normalizeStoredLogs(this._parseStoredLogs(this._lastLogsRaw) || []);
+            this.sampleLogs = BaseSampleManager.mergeStoredLogs(base, this.sampleLogs, normalized).logs;
+        } else {
+            this.sampleLogs = normalized;
+        }
+        this._rememberStoredLogs(key, raw);
+        this.listViewStale = true;
+        return true;
+    }
+
+    _notifyMergeConflicts(conflicts) {
+        if (!conflicts?.length) return;
+        this.showToast(
+            `다른 창에서 같은 접수를 고치거나 지워 ${conflicts.length}건은 그 창의 내용을 남겼습니다. 목록을 확인해 주세요.`,
+            'warning'
+        );
+    }
+
+    // ========================================
+    // 사용자 조작 저장 — 실패하면 되돌린다 (SLS-1-325)
+    // ========================================
+    // 접수·수정·삭제처럼 사용자가 결과를 믿는 조작은 이 창의 저장소에 써진 것을 확인한 뒤에야
+    // 클라우드·자동저장·성공 안내로 넘어간다. 못 쓰면 조작 전으로 되돌린다 — 호출자는 성공 안내와
+    // 입력 초기화를 하지 않는다. (SLS-1-198의 「로컬이 차도 클라우드로 계속」은 백그라운드 저장에만 남는다.)
+    //   const change = this.beginLogChange();  ...this.sampleLogs를 바꾼다...
+    //   if (!this.commitLogChange(change)) return;
+
+    beginLogChange() {
+        const list = this.sampleLogs.slice();
+        return { list, raws: list.map(l => JSON.stringify(l)), keys: BaseSampleManager._logKeys(list) };
+    }
+
+    /** 이번 조작이 더하거나 지우거나 고친 레코드 키 */
+    _changedKeys(change) {
+        const before = new Map(change.keys.map((k, i) => [k, change.raws[i]]));
+        const touched = new Set();
+        const seen = new Set();
+        const keys = BaseSampleManager._logKeys(this.sampleLogs);
+        for (const [i, l] of this.sampleLogs.entries()) {
+            const k = keys[i];
+            seen.add(k);
+            if (before.get(k) !== JSON.stringify(l)) touched.add(k);
+        }
+        for (const k of before.keys()) if (!seen.has(k)) touched.add(k);
+        return touched;
+    }
+
+    _restoreLogChange(change) {
+        // 제자리에서 고친 객체만 사본으로 바꾼다 — 안 바뀐 객체는 참조를 그대로 둔다
+        this.sampleLogs = change.list.map((l, i) => (JSON.stringify(l) === change.raws[i] ? l : JSON.parse(change.raws[i])));
+    }
+
+    /**
+     * @param {Object} change beginLogChange()의 반환값
+     * @param {Object} [opts]
+     * @param {Object} [opts.saveOptions] saveLogs에 함께 넘길 옵션 (soil: fileIfLocalFails)
+     * @param {boolean} [opts.inputKept] 안내문에 「입력은 그대로 두었습니다」를 붙인다
+     * @param {string} [opts.quotaMessage] 저장 공간 부족 안내를 바꾼다
+     * @param {boolean} [opts.silent] 안내하지 않는다
+     * @returns {boolean} 저장소에 써졌는지. false면 메모리는 조작 전(+다른 창의 최신)으로 돌아가 있다
+     */
+    commitLogChange(change, opts = {}) {
+        const guardKeys = this._changedKeys(change);
+        // 비관적으로 시작한다 — saveLogs는 async라 쓰기 전에 던지면 거부된 promise만 남고 실패가 기록되지 않는다
+        this._lastWriteFailure = { ok: false, reason: 'error', conflicts: [] };
+        this._lastCommitReason = null;
+        Promise.resolve(this.saveLogs({ ...(opts.saveOptions || {}), guardKeys }))
+            .catch(e => (window.logger?.error || console.error)('저장 중 오류:', e));
+        const failure = this._lastWriteFailure;
+        if (!failure) return true;
+        this._lastCommitReason = failure.reason;
+        this._restoreLogChange(change);
+        try {
+            this.absorbStoredLogs({ requireBase: true });
+        } catch (e) {
+            (window.logger?.warn || console.warn)('저장 실패 후 재읽기 실패 — 조작 전 목록 유지:', e);
+        }
+        this.listViewStale = true;
+        this.filterAndRenderLogs();
+        this.updateRecordCount();
+        if (!opts.silent) this._notifyChangeRejected(failure.reason, opts);
+        return false;
+    }
+
+    _notifyChangeRejected(reason, { inputKept = false, quotaMessage = '' } = {}) {
+        const kept = inputKept ? ' 입력은 그대로 두었습니다.' : '';
+        if (reason === 'stale') {
+            this.showToast(`연도 목록을 불러오는 중이라 저장하지 않았습니다.${kept} 목록이 바뀐 뒤 다시 시도해 주세요.`, 'error');
+            return;
+        }
+        if (reason === 'conflict') {
+            this.showToast(
+                `다른 창에서 같은 접수를 먼저 고치거나 지워 저장하지 않았습니다.${kept} 목록을 최신으로 바꿨으니 확인한 뒤 다시 시도해 주세요.`,
+                'error'
+            );
+            return;
+        }
+        this.showToast(quotaMessage || (
+            `저장 공간이 부족하거나 브라우저 저장소에 쓸 수 없어 저장하지 못했습니다.${kept} ` +
+            '이 화면의 JSON 저장으로 백업하고, 설정에서 오래된 연도 데이터를 정리한 뒤 다시 시도해 주세요.'
+        ), 'error');
+    }
+
     /**
      * 데이터 저장
+     * @param {{guardKeys?: Set<string>}} [opts] commitLogChange 전용 — 주면 로컬 쓰기 실패 시 클라우드·자동저장 없이 멈춘다
      */
-    async saveLogs() {
+    async saveLogs({ guardKeys = null } = {}) {
         this.listViewStale = true;  // PER-5: 데이터 변경 시 목록 리렌더 필요
         this._firebaseCache.delete(this.selectedYear);  // PER-9: 캐시 무효화
         // 저장 전 hook (서브클래스에서 데이터 가공)
         const processed = this.onBeforeSave(this.sampleLogs);
         if (processed) this.sampleLogs = processed;
-
-        const yearStorageKey = this.getStorageKey(this.selectedYear);
 
         // ID 생성 (없는 경우)
         this.sampleLogs = this.sampleLogs.map(item => ({
@@ -246,19 +523,19 @@ class BaseSampleManager {
         // 가장 작은 저장소(5~10MB)의 포화가 사실상 무제한인 나머지 경로까지 도미노로 막았다.
         // 메모리상 sampleLogs는 최신이므로 클라우드/파일에 올려도 정합성 문제가 없고,
         // 다음 로드 시 loadYearData의 클라우드 병합이 로컬을 복원한다.
+        // 사용자 조작(guardKeys)은 예외 — commitLogChange가 되돌린다 (SLS-1-325).
         this._localSaveFailed = false;
-        try {
-            localStorage.setItem(yearStorageKey, JSON.stringify(this.sampleLogs));
+        const written = this._writeStoredLogs({ guardKeys });
+        if (written.ok) {
+            this._lastWriteFailure = null;
             this.log('💾 로컬 저장 완료:', this.sampleLogs.length, '건');
             this._warnIfStorageNearFull();
-        } catch (e) {
-            if (e.name === 'QuotaExceededError' || e.code === 22) {
-                (window.logger?.warn || console.warn)('localStorage 용량 초과:', e);
-                this._localSaveFailed = true;
-                this._notifyQuotaExceeded();
-            } else {
-                throw e;
-            }
+            this._notifyMergeConflicts(written.conflicts);
+        } else {
+            this._localSaveFailed = true;
+            if (guardKeys) this._lastWriteFailure = written;
+            if (guardKeys || written.reason === 'stale') return;   // stale: 클라우드·파일에도 다른 연도 목록을 올리지 않는다
+            this._notifyQuotaExceeded();
         }
 
         // M-2(레이스) 방어: batchSave의 .then/.catch는 saveLogs 반환 후 정착하므로,
@@ -303,30 +580,26 @@ class BaseSampleManager {
         this.listViewStale = true;  // PER-5
         this._firebaseCache.delete(this.selectedYear);  // PER-9: 캐시 무효화
 
-        // 로컬 삭제 먼저 (UI 블로킹 방지)
+        // 로컬 삭제 먼저 (UI 블로킹 방지). 로컬에 못 쓰면 지우지 않는다 — 클라우드만 지우면 다음 병합이 어긋난다
+        const change = this.beginLogChange();
         this.sampleLogs = this.sampleLogs.filter(l => String(l.id) !== String(id));
-        await this.saveLogs();
-        // SLS-1-198: saveLogs가 동기 구간에서 플래그를 세우므로 직후 캡처가 안전.
-        // 비동기 삭제 콜백에는 인스턴스 플래그 대신 이 캡처 값을 전달한다(레이스 방어 — saveLogs와 동일).
-        const localSaveFailed = this._localSaveFailed;
+        if (!this.commitLogChange(change)) return false;
         this.filterAndRenderLogs();
-        // quota로 로컬 기록이 실패했으면 success 토스트가 quota 경고와 나란히 떠 모순된다
-        if (!localSaveFailed) {
-            this.showToast('삭제되었습니다.', 'success');
-        }
+        this.showToast('삭제되었습니다.', 'success');
 
         // Firebase 삭제 (백그라운드 — 실패 시 다음 병합에서 항목이 부활할 수 있으므로 사용자에게 알림)
         if (window.firestoreDb?.isEnabled()) {
             window.firestoreDb.delete(this.moduleKey, parseInt(this.selectedYear, 10), String(id))
                 .then(ok => {
                     if (ok) this.log('Firebase 삭제 완료:', id);
-                    else this._handleCloudSyncFailure(localSaveFailed);
+                    else this._handleCloudSyncFailure();
                 })
                 .catch(err => {
                     (window.logger?.error || console.error)('Firebase 삭제 실패:', err);
-                    this._handleCloudSyncFailure(localSaveFailed);
+                    this._handleCloudSyncFailure();
                 });
         }
+        return true;
     }
 
     /**
@@ -518,23 +791,15 @@ class BaseSampleManager {
                         //  - 양쪽 존재 시 updatedAt 최신 우선
                         // SLS-1-121: fromCache(불완전 가능) 읽기에서는 cross-device 삭제를 보류하고,
                         //            클라우드에 없는 localOnly 레코드는 재업로드 대상으로 분리
-                        const localLogs = this.safeParseArray(yearStorageKey);
+                        const localRaw = localStorage.getItem(yearStorageKey);
+                        const localLogs = this._parseStoredLogs(localRaw) || [];
                         const merged = window.SyncUtils?.mergeCloudData
                             ? window.SyncUtils.mergeCloudData(localLogs, firebaseLogs, { fromCache })
                             : { data: this.smartMerge(localLogs, firebaseLogs, { allowDeletions: !fromCache }), localOnly: [] };
                         const mergedLogs = merged.data;
                         this.sampleLogs = mergedLogs;
 
-                        // 병합 결과를 localStorage에 저장 (Quota 보호)
-                        try {
-                            localStorage.setItem(yearStorageKey, JSON.stringify(mergedLogs));
-                        } catch (e) {
-                            if (e.name === 'QuotaExceededError' || e.code === 22) {
-                                (window.logger?.warn || console.warn)('데이터 캐싱 중 localStorage 용량 초과:', e);
-                            } else {
-                                throw e;
-                            }
-                        }
+                        this._cacheMergedLogs(yearStorageKey, localRaw, mergedLogs);
                         this.log(` Firebase+로컬 병합 결과 저장 (${mergedLogs.length}건, 로컬 ${localLogs.length}건, 로컬전용 ${merged.localOnly.length}건)`);
 
                         // 보존된 로컬 전용 항목을 클라우드로 재업로드 (전체가 아닌 localOnly만 —
@@ -553,18 +818,18 @@ class BaseSampleManager {
                     } else {
                         this.log(` Firebase에 데이터 없음, localStorage 확인`);
                         // Firebase에 데이터가 없으면 localStorage 확인
-                        this.sampleLogs = this.safeParseArray(yearStorageKey);
+                        this.sampleLogs = this._readStoredLogs(yearStorageKey);
                     }
                 } catch (error) {
                     if (superseded()) return;
                     (window.logger?.error || console.error)('Firebase 로드 실패:', error);
                     // Firebase 로드 실패 시 localStorage 폴백
-                    this.sampleLogs = this.safeParseArray(yearStorageKey);
+                    this.sampleLogs = this._readStoredLogs(yearStorageKey);
                 }
             } else {
                 this.log(` Firebase 비활성화, localStorage에서 로드`);
                 // Firebase가 비활성화되어 있으면 localStorage에서 로드
-                this.sampleLogs = this.safeParseArray(yearStorageKey);
+                this.sampleLogs = this._readStoredLogs(yearStorageKey);
             }
 
             this.log(` 최종 sampleLogs 설정:`, this.sampleLogs.length, '건');
@@ -608,6 +873,19 @@ class BaseSampleManager {
         } catch (error) {
             (window.logger?.error || console.error)('데이터 로드 실패:', error);
             this.showToast('데이터 로드 실패', 'error');
+        }
+    }
+
+    /** 클라우드 병합 결과를 localStorage에 저장 (Quota 보호). 기준값은 실제로 저장소에 남은 쪽이다 (SLS-1-325) */
+    _cacheMergedLogs(key, localRaw, mergedLogs) {
+        this._rememberStoredLogs(key, localRaw);
+        try {
+            const mergedRaw = JSON.stringify(mergedLogs);
+            localStorage.setItem(key, mergedRaw);
+            this._rememberStoredLogs(key, mergedRaw);
+        } catch (e) {
+            if (!BaseSampleManager._isQuotaError(e)) throw e;
+            (window.logger?.warn || console.warn)('데이터 캐싱 중 localStorage 용량 초과:', e);
         }
     }
 

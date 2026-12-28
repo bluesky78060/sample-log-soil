@@ -529,8 +529,8 @@ class ExcelImportManager {
                 return;
             }
 
-            // 가져오기 완료 콜백
-            this.config.onImportComplete(this._parsedLogs);
+            // 가져오기 완료 콜백 — false = 저장소에 쓰지 못해 되돌렸다(안내는 콜백이 했다). 창을 남겨 다시 시도할 수 있게 한다 (SLS-1-325)
+            if (this.config.onImportComplete(this._parsedLogs) === false) return;
 
             // 모달 닫기
             this._els.modal.classList.add('hidden');

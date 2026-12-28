@@ -44,6 +44,14 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
 
 초기화: `DOMContentLoaded` → FileAPI → Firebase/자동저장 병렬 init → UI.
 
+**접수 대장 쓰기 규칙 (SLS-1-325)** — 새 저장 경로를 만들 때 지킨다.
+- 연도 키에 `localStorage.setItem`을 직접 하지 않는다. `BaseSampleManager._writeStoredLogs()`(또는 `saveLogs`)가
+  쓰기 직전에 다시 읽어 「이 창이 마지막으로 읽거나 쓴 값」과 3방향으로 합친다 — 직접 쓰면 다른 창의 접수를 지운다.
+- 사용자가 결과를 믿는 조작(접수·수정·삭제·완료·일괄·가져오기)은 `beginLogChange()` → 메모리 수정 →
+  `commitLogChange(change)`가 `false`면 성공 안내·입력 초기화·클라우드 호출을 하지 않는다(메모리는 이미 되돌아가 있다).
+  토양은 `persistRecords(records, change)`가 같은 일을 한다.
+- 같은 레코드를 양쪽 창이 고치면 다른 창의 것을 남기고 알린다. 다른 PC(저장소가 따로)는 이 규칙이 닿지 않는다.
+
 ### Shared Modules (src/shared/)
 
 | 모듈                       | 역할                                           |

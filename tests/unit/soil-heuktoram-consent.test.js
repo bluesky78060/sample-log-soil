@@ -43,7 +43,7 @@ function createManager() {
     m.showToast = () => {}
     m.renderParcelCard = () => {}
     m.persistRecords = () => {}
-    m.saveLogs = () => {}
+    m.saveLogs = function () { this._lastWriteFailure = null }   // 저장 성공을 알린다 (commitLogChange 계약)
     m.firebaseSaveRecords = () => {}
     m.firebaseDeleteRecords = () => {}
     m.filterAndRenderLogs = () => {}

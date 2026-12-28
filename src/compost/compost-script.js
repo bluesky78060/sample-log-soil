@@ -252,10 +252,7 @@ class CompostSampleManager extends window.BaseSampleManager {
     // ========================================
 
     onAfterSave(data) {
-        // SLS-1-206: 이 페이지가 저장한 내용이 되돌아와 헛도는 재렌더를 만들지 않도록
-        //   교차 창 감지의 기준값을 여기서 맞춘다. 안 하면 focus할 때마다
-        //   "바뀌었다"고 판단해 전건을 다시 파싱하고 목록을 다시 그린다.
-        this._lastLogsRaw = localStorage.getItem(this.getStorageKey(this.selectedYear));
+        // 교차 창 감지의 기준값(_lastLogsRaw)은 base 의 저장소 쓰기가 맞춘다 (SLS-1-325)
 
         // 자동 저장 (Electron 환경)
         if (window.isElectron && this.FileAPI?.autoSavePath && document.getElementById('autoSaveToggle')?.checked) {
@@ -540,6 +537,7 @@ class CompostSampleManager extends window.BaseSampleManager {
         if (this.editingId) {
             // === 수정 모드 ===
             const log = this.sampleLogs.find(l => l.id === this.editingId);
+            const change = this.beginLogChange();
             if (log) {
                 Object.assign(log, this.collectCommonFormData(formData), {
                     receptionNumber: formData.get('receptionNumber'),
@@ -560,7 +558,8 @@ class CompostSampleManager extends window.BaseSampleManager {
                     updatedAt: new Date().toISOString()
                 });
 
-                this.saveLogs();
+                // 못 쓰면 수정 전으로 되돌리고 폼을 남긴다 (SLS-1-325)
+                if (!this.commitLogChange(change, { inputKept: true })) return;
                 this.showToast('수정이 완료되었습니다.', 'success');
                 this.resetForm();
                 this.receptionNumberInput.value = this.generateNextReceptionNumber();
@@ -619,8 +618,20 @@ class CompostSampleManager extends window.BaseSampleManager {
                 return;
             }
 
+            // 다른 창이 그새 접수했을 수 있다 — 다시 읽어 합친 목록으로 번호를 본다 (SLS-1-325, 쌍 접수와 같다)
+            this.refreshFromStorage();
+            const used = window.CompostPair?.findNumberConflicts(this.sampleLogs, [data.receptionNumber]) || [];
+            if (used.length) {
+                const next = this.generateNextReceptionNumber();
+                this.receptionNumberInput.value = next;
+                this.refreshLiquidNotes();
+                this.showToast(`${used[0]}번은 이미 접수된 번호입니다. ${next}번으로 바꿨으니 확인하고 다시 접수해 주세요.`, 'warning');
+                return;
+            }
+
+            const change = this.beginLogChange();
             this.sampleLogs.push(data);
-            this.saveLogs();
+            if (!this.commitLogChange(change, { inputKept: true })) return; // 성공 안내·폼 초기화를 하지 않는다
 
             this.showToast('시료가 등록되었습니다.', 'success');
             this.showRegistrationResult(data);
@@ -945,7 +956,7 @@ class CompostSampleManager extends window.BaseSampleManager {
     setupCrossWindowSync() {
         // 기준값을 지금 맞춰 둔다. 안 하면 undefined와 비교하게 되어
         // 첫 focus에서 변경이 없는데도 한 번 헛돌아 전건을 다시 그린다.
-        this._lastLogsRaw = localStorage.getItem(this.getStorageKey(this.selectedYear));
+        // 접수 대장의 기준값(_lastLogsRaw)은 로드가 맞춘다 — 여기서 다시 읽으면 그 사이 다른 창이 쓴 것을 「알던 것」으로 삼는다 (SLS-1-325)
         this._lastResultsRaw = localStorage.getItem(`compostTestResults_${this.selectedYear}`);
 
         const watched = () => [
@@ -961,12 +972,6 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 폴백 — Electron file:// 환경에서는 storage 이벤트가 전달되지 않을 수 있다.
         // 창이 다시 앞으로 나올 때 저장소를 다시 읽는다.
         window.addEventListener('focus', () => this.refreshFromStorage());
-    }
-
-    // 연도 전환 때 클라우드 병합본을 로컬에 쓴 직후의 기준값 — 안 맞추면 다음 refreshFromStorage 가 낡은 저장소 목록으로 메모리를 되돌린다
-    onAfterLoad(data, year) {
-        this._lastLogsRaw = localStorage.getItem(this.getStorageKey(year));
-        return data;
     }
 
     async loadYearData(year) {
@@ -985,24 +990,15 @@ class CompostSampleManager extends window.BaseSampleManager {
      * 캐시가 안 비워져 버튼 라벨(결과입력/결과확인)이 낡은 채로 남는다.
      */
     refreshFromStorage() {
-        const raw = localStorage.getItem(this.getStorageKey(this.selectedYear));
         const resultsRaw = localStorage.getItem(`compostTestResults_${this.selectedYear}`);
-        const logsChanged = raw !== this._lastLogsRaw;
         const resultsChanged = resultsRaw !== this._lastResultsRaw;
+        // 통째로 갈아 끼우지 않고 합친다 — 이 창이 아직 못 쓴 변경을 지우지 않는다 (SLS-1-325)
+        const logsChanged = this.absorbStoredLogs();
         if (!logsChanged && !resultsChanged) return;
 
-        this._lastLogsRaw = raw;
         this._lastResultsRaw = resultsRaw;
 
         if (logsChanged) {
-            let parsed;
-            try {
-                parsed = JSON.parse(raw || '[]');
-            } catch (e) {
-                (window.logger?.warn || console.warn)('접수 데이터 재읽기 실패 — 기존 데이터 유지:', e);
-                parsed = null;
-            }
-            if (Array.isArray(parsed)) this.sampleLogs = parsed;
             this.refreshLiquidNotes();   // 다른 창의 접수가 번호 중복 판정에 들어오게
         }
 
@@ -1397,11 +1393,10 @@ class CompostSampleManager extends window.BaseSampleManager {
      * 퇴비 N + 액비 N+1을 함께 저장한다. 순서가 중요하다:
      *  1) 저장소의 최신 목록을 다시 읽는다 — 다른 창이 먼저 접수했는데 storage·focus 신호가 아직 안 왔으면
      *     낡은 목록으로 중복을 못 보고, 뒤의 저장이 앞의 쌍을 덮어쓴다.
-     *  2) 번호 검증. 3) 로컬 저장소에 **먼저** 써 본다 — 실패하면 saveLogs(클라우드·자동저장 포함)를 부르지 않아
-     *  어디에도 반쪽이 남지 않고, 성공 안내·폼 초기화도 하지 않는다. 4) 두 건은 같은 pairId 라 batchSave 가 한 묶음에 싣는다.
+     *  2) 번호 검증. 3) commitLogChange — 로컬에 못 쓰면 클라우드·자동저장 없이 되돌려 어디에도 반쪽이 남지 않고,
+     *  성공 안내·폼 초기화도 하지 않는다(1건 접수·수정·삭제도 같은 길을 탄다, SLS-1-325). 4) 두 건은 같은 pairId 라 batchSave 가 한 묶음에 싣는다.
      *
      * 못 막는 것: 서로 다른 PC가 클라우드만 공유하며 동기화 전에 같은 번호로 접수하는 경우(저장소가 서로 다르다).
-     * 단건 접수는 로컬이 가득 차도 클라우드가 켜져 있으면 저장을 이어 가지만(SLS-1-198), 쌍은 일부러 거절한다 — 보수적 차이.
      */
     _submitWithLiquid(data) {
         this.refreshFromStorage();
@@ -1423,19 +1418,9 @@ class CompostSampleManager extends window.BaseSampleManager {
             pairId: this.generateId(),
         });
 
-        const key = this.getStorageKey(this.selectedYear);
-        const next = [...this.sampleLogs, pair.compost, pair.liquid];
-        try {
-            localStorage.setItem(key, JSON.stringify(next));
-        } catch (e) {
-            (window.logger?.warn || console.warn)('함께 접수 저장 실패:', e);
-            this._notifyPairSaveFailed();
-            return;
-        }
-
-        // 이 뒤 saveLogs 의 로컬 재기록이 실패해도 위에서 쌍이 이미 저장됐으므로 되돌리지 않는다(되돌리면 저장된 쌍을 지운다)
-        this.sampleLogs = next;
-        this.saveLogs();
+        const change = this.beginLogChange();
+        this.sampleLogs.push(pair.compost, pair.liquid);
+        if (!this.commitLogChange(change, { quotaMessage: this._pairSaveFailedMessage() })) return;
 
         this.showToast(`퇴비 ${pair.compost.receptionNumber}번·액비 ${pair.liquid.receptionNumber}번 2건이 등록되었습니다.`, 'success');
         this.showRegistrationResult(pair.compost, pair.liquid);
@@ -1444,12 +1429,9 @@ class CompostSampleManager extends window.BaseSampleManager {
         this.receptionNumberInput.value = this.generateNextReceptionNumber();
     }
 
-    _notifyPairSaveFailed() {
-        this.showToast(
-            '저장 공간이 부족하거나 브라우저 저장소에 쓸 수 없어 퇴비·액비 2건 모두 등록되지 않았습니다. ' +
-            '입력은 그대로 두었습니다. 이 화면의 JSON 저장으로 백업하고, 설정에서 오래된 연도 데이터를 정리한 뒤 다시 접수해 주세요.',
-            'error'
-        );
+    _pairSaveFailedMessage() {
+        return '저장 공간이 부족하거나 브라우저 저장소에 쓸 수 없어 퇴비·액비 2건 모두 등록되지 않았습니다. ' +
+            '입력은 그대로 두었습니다. 이 화면의 JSON 저장으로 백업하고, 설정에서 오래된 연도 데이터를 정리한 뒤 다시 접수해 주세요.';
     }
 
     // ========================================
@@ -1479,9 +1461,10 @@ class CompostSampleManager extends window.BaseSampleManager {
     toggleComplete(id) {
         const log = this.sampleLogs.find(l => String(l.id) === id);
         if (log) {
+            const change = this.beginLogChange();
             log.isComplete = !log.isComplete;
             log.updatedAt = new Date().toISOString();
-            this.saveLogs();
+            if (!this.commitLogChange(change)) return;
             this.filterAndRenderLogs();
 
             // SLS-1-203: 판정 없이 완료 표시하면 알린다. **막지는 않는다** —
@@ -1535,6 +1518,7 @@ class CompostSampleManager extends window.BaseSampleManager {
     toggleTestResult(id) {
         const log = this.sampleLogs.find(l => String(l.id) === id);
         if (log) {
+            const change = this.beginLogChange();
             const before = log.testResult;
             if (!log.testResult || log.testResult === '') {
                 log.testResult = 'pass';
@@ -1552,7 +1536,14 @@ class CompostSampleManager extends window.BaseSampleManager {
                 return;
             }
             log.updatedAt = new Date().toISOString();
-            this.saveLogs();
+            if (!this.commitLogChange(change)) {
+                // 검정결과도 대장이 지금 가진 판정에 맞춘다 — 충돌이면 다른 창의 판정이다 (SLS-1-325)
+                const current = this.sampleLogs.find(l => String(l.id) === id);
+                if (!this.syncJudgmentToResults(id, current ? current.testResult : before)) {
+                    (window.logger?.warn || console.warn)('판정 되돌림을 검정결과에 쓰지 못함 — 분석 화면에서 확인 필요:', id);
+                }
+                return;
+            }
             this.filterAndRenderLogs();
         }
     }
@@ -1599,9 +1590,10 @@ class CompostSampleManager extends window.BaseSampleManager {
     updateMaturity(id, value) {
         const logItem = this.sampleLogs.find(l => String(l.id) === id);
         if (logItem) {
+            const change = this.beginLogChange();
             logItem.maturity = value;
             logItem.updatedAt = new Date().toISOString();
-            this.saveLogs();
+            if (!this.commitLogChange(change)) return;
             this.log('부숙도 업데이트:', id, value);
         }
     }
@@ -1609,9 +1601,10 @@ class CompostSampleManager extends window.BaseSampleManager {
     updateMoisture(id, value) {
         const logItem = this.sampleLogs.find(l => String(l.id) === id);
         if (logItem) {
+            const change = this.beginLogChange();
             logItem.moisture = value;
             logItem.updatedAt = new Date().toISOString();
-            this.saveLogs();
+            if (!this.commitLogChange(change)) return;
             this.log('함수율 업데이트:', id, value);
         }
     }
@@ -1625,8 +1618,9 @@ class CompostSampleManager extends window.BaseSampleManager {
             '가축분퇴비': { class: 'compost', icon: '🌿' },
             '가축분뇨발효액': { class: 'liquid', icon: '💧' }
         };
-        const config = typeMap[type] || { class: 'other', icon: '📦' };
-        return `<span class="sample-type-badge ${config.class}">${config.icon} ${escapeHTML(type || '기타')}</span>`;
+        const shown = window.CompostPair?.canonicalSampleType(type) ?? type;   // 옛 표기도 같은 배지로 (SLS-1-325)
+        const config = typeMap[shown] || { class: 'other', icon: '📦' };
+        return `<span class="sample-type-badge ${config.class}">${config.icon} ${escapeHTML(shown || '기타')}</span>`;
     }
 
     getAnimalTypeBadge(type) {
@@ -1635,8 +1629,9 @@ class CompostSampleManager extends window.BaseSampleManager {
             '돼지': { class: 'pig', icon: '🐷' },
             '닭·오리 등': { class: 'chicken', icon: '🐔' }
         };
-        const config = typeMap[type] || { class: 'other', icon: '🐾' };
-        return `<span class="animal-type-badge ${config.class}">${config.icon} ${escapeHTML(type || '기타')}</span>`;
+        const shown = window.CompostPair?.canonicalAnimalType(type) ?? type;
+        const config = typeMap[shown] || { class: 'other', icon: '🐾' };
+        return `<span class="animal-type-badge ${config.class}">${config.icon} ${escapeHTML(shown || '기타')}</span>`;
     }
 
     // ========================================
@@ -1706,8 +1701,9 @@ class CompostSampleManager extends window.BaseSampleManager {
                 }
 
                 if (confirm(`선택한 ${selectedIds.length}건을 삭제하시겠습니까?`)) {
+                    const change = this.beginLogChange();
                     this.sampleLogs = this.sampleLogs.filter(log => !selectedIds.includes(String(log.id)));
-                    this.saveLogs();
+                    if (!this.commitLogChange(change)) return; // 로컬에 못 쓰면 클라우드에서도 지우지 않는다 (SLS-1-325)
                     this.filterAndRenderLogs();
                     this.selectAllCheckbox.checked = false;
 
@@ -1794,6 +1790,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                 }
 
                 let updatedCount = 0;
+                const change = this.beginLogChange();
                 this.sampleLogs = this.sampleLogs.map(log => {
                     if (this.pendingMailDateIds.includes(String(log.id))) {
                         updatedCount++;
@@ -1802,7 +1799,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                     return log;
                 });
 
-                this.saveLogs();
+                if (!this.commitLogChange(change)) return; // 모달을 열어 둔 채 다시 시도할 수 있게
                 this.filterAndRenderLogs();
                 this.selectAllCheckbox.checked = false;
 
@@ -1893,14 +1890,15 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 시료종류별
         const compostClassMap = {
             '가축분퇴비': { label: '🐄 가축분퇴비', class: 'compost-manure' },
-            '가축분액비': { label: '💧 가축분액비', class: 'compost-liquid' }
+            '가축분뇨발효액': { label: '💧 가축분뇨발효액', class: 'compost-liquid' }
         };
+        const CP = window.CompostPair;
         const bySampleType = {};
         Object.entries(compostClassMap).forEach(([key, val]) => {
             bySampleType[key] = { count: 0, ...val };
         });
         this.sampleLogs.forEach(l => {
-            const type = l.sampleType || '미지정';
+            const type = (CP ? CP.canonicalSampleType(l.sampleType) : l.sampleType) || '미지정';
             if (!bySampleType[type]) {
                 bySampleType[type] = { count: 0, ...compostClassMap[type] || { label: type, class: 'compost-other' } };
             }
@@ -1912,15 +1910,14 @@ class CompostSampleManager extends window.BaseSampleManager {
         const animalClassMap = {
             '소': { label: '🐄 소', class: 'animal-cow' },
             '돼지': { label: '🐷 돼지', class: 'animal-pig' },
-            '닭/오리': { label: '🐔 닭/오리', class: 'animal-chicken' }
+            '닭·오리 등': { label: '🐔 닭·오리 등', class: 'animal-chicken' }
         };
         const byAnimalType = {};
         Object.entries(animalClassMap).forEach(([key, val]) => {
             byAnimalType[key] = { count: 0, ...val };
         });
         this.sampleLogs.forEach(l => {
-            let type = l.animalType || '미지정';
-            if (type === '닭' || type === '오리') type = '닭/오리';
+            const type = (CP ? CP.canonicalAnimalType(l.animalType) : l.animalType) || '미지정';
             if (!byAnimalType[type]) {
                 byAnimalType[type] = { count: 0, ...animalClassMap[type] || { label: type, class: 'animal-other' } };
             }
@@ -2455,6 +2452,7 @@ class CompostSampleManager extends window.BaseSampleManager {
             setData: (data) => {
                 // 고치던 폼은 옛 기록 기준이다 — 가져오기가 그 기록을 바꿨으면 저장할 때 가져온 기록을 폼 값으로 덮는다
                 const touched = this._importTouchesEdit(data);
+                this._jsonImportChange = this.beginLogChange();
                 this.sampleLogs = this._withExplicitHeuktoramConsent(data);
                 if (touched) {
                     this.resetForm();
@@ -2462,7 +2460,11 @@ class CompostSampleManager extends window.BaseSampleManager {
                     this.showToast('가져오기로 대장이 바뀌어 고치던 수정을 취소했습니다.', 'info');
                 }
             },
-            saveData: () => this.saveLogs(),
+            saveData: () => {
+                const change = this._jsonImportChange;
+                this._jsonImportChange = null;
+                return this.commitLogChange(change); // false = 가져오지 않은 것으로 되돌렸다 (SLS-1-325)
+            },
             renderData: () => this.filterAndRenderLogs(),
             showToast: window.showToast
         };
@@ -2725,6 +2727,7 @@ class CompostSampleManager extends window.BaseSampleManager {
             },
             getExistingLogs: () => this.sampleLogs,
             onImportComplete: (records) => {
+                const change = this.beginLogChange();
                 records.forEach(logEntry => this.sampleLogs.push(logEntry));
                 this.sampleLogs.sort((a, b) => {
                     const numA = parseInt(a.receptionNumber, 10) || 0;
@@ -2732,8 +2735,9 @@ class CompostSampleManager extends window.BaseSampleManager {
                     if (numA !== numB) return numA - numB;
                     return (a.receptionNumber || '').localeCompare(b.receptionNumber || '');
                 });
-                this.saveLogs();
+                if (!this.commitLogChange(change)) return false; // 가져오지 않았다 — 창을 닫지 않는다 (SLS-1-325)
                 this.filterAndRenderLogs();
+                return true;
             }
         });
         excelImporter.init();
@@ -3049,18 +3053,16 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 앱이 값을 덮어쓰지 않는다(빈 값을 그대로 저장하는 SLS-1-196 계약과도 일치).
         // 항목별 기준 초과 표시(checkCompostFieldStatus)는 참고용으로 유지된다.
 
-        allResults[logId] = result;
-        const stored = this.saveAllCompostTestResults(allResults);
-
         // 접수 데이터에 함수율/부숙도 동기화
-        // SLS-1-196: 빈 값도 그대로 반영한다(judgment와 대칭).
-        //   `if (result.moisture)` 방식이면 사용자가 함수율을 지워도 화면에는 옛 값이 남고
-        //   검정결과 저장소에만 ''가 들어가, 다음 로드에서 sync가 정정하며 불필요한
-        //   전건 batchSave가 1회 발동한다.
+        // SLS-1-196: 빈 값도 그대로 반영한다(judgment와 대칭) — `if (result.moisture)`면 지운 함수율이 화면에 남는다.
+        const change = this.beginLogChange();
         log.moisture = result.moisture ?? '';
         log.maturity = result.maturity ?? '';
         log.testResult = result.judgment || '';
-        this.saveLogs();
+        // 대장을 먼저 쓴다 — 못 쓰면 검정결과도 쓰지 않고 창을 남긴다. 결과→대장 동기화가 없어 결과만 들어가면 계속 어긋난다 (SLS-1-325)
+        if (!this.commitLogChange(change)) return;
+        allResults[logId] = result;
+        const stored = this.saveAllCompostTestResults(allResults);
 
         document.getElementById('compostAnalysisModal')?.classList.add('hidden');
         this._caLogId = null;
@@ -3137,7 +3139,9 @@ class CompostSampleManager extends window.BaseSampleManager {
             const autoSaveData = await window.loadFromAutoSaveFile();
             if (autoSaveData && autoSaveData.length > 0) {
                 this.sampleLogs = autoSaveData;
-                localStorage.setItem(this.getStorageKey(this.selectedYear), JSON.stringify(this.sampleLogs));
+                // 그새 다른 창이 쓴 것과 합쳐 쓴다 (SLS-1-325). 용량 초과여도 복원한 메모리·화면은 그대로 쓴다
+                const written = this._writeStoredLogs();
+                if (!written.ok) (window.logger?.warn || console.warn)('복원 데이터 캐싱 실패(무시):', written.reason);
                 this.filterAndRenderLogs();
                 if (this.receptionNumberInput) {
                     this.receptionNumberInput.value = this.generateNextReceptionNumber();

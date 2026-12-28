@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import * as XLSXStyle from 'xlsx-js-style'
@@ -285,5 +285,39 @@ describe('조합 규칙', () => {
     })
     it('10. 전부 비면 빈 주소', () => {
         expect(fns.composeFarmerAddress(new Array(8).fill(''))).toEqual({ road: '', detail: '' })
+    })
+})
+
+describe('가져오기 묶음 — 대표와 작물 분할 형제는 함께 저장되거나 함께 빠진다 (SLS-1-325)', () => {
+    const quota = () => { const e = new Error('quota'); e.name = 'QuotaExceededError'; return e }
+    const prime = () => manager._readStoredLogs(STORE_KEY)   // 로드한 것과 같은 기준
+
+    it('저장소가 거부하면 대표도 형제도 남지 않는다', () => {
+        manager.sampleLogs = prime()
+        manager.showToast = () => {}
+        const batch = manager.beginImportBatch()
+        manager.addImportedRecord({ name: 'SYNTH_A', receptionNumber: '7', lotAddress: 'X 1' }, batch)
+        manager.addImportedRecord({ name: 'SYNTH_A', receptionNumber: '7-1', lotAddress: 'X 1' }, batch)
+        const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
+        expect(() => manager.commitImportBatch(batch)).toThrow(expect.objectContaining({ saveRejected: true }))
+        spy.mockRestore()
+        expect(manager.sampleLogs).toEqual([])
+        expect(localStorage.getItem(STORE_KEY)).toBeNull()
+    })
+
+    it('묶음은 한 번에 쓰고, 중간 오류로 버린 묶음은 메모리에서도 빠진다', () => {
+        manager.sampleLogs = prime()
+        const ok = manager.beginImportBatch()
+        manager.addImportedRecord({ name: 'SYNTH_B', receptionNumber: '8', lotAddress: 'X 2' }, ok)
+        manager.addImportedRecord({ name: 'SYNTH_B', receptionNumber: '8-1', lotAddress: 'X 2' }, ok)
+        manager.commitImportBatch(ok)
+        expect(JSON.parse(localStorage.getItem(STORE_KEY)).map(l => l.receptionNumber)).toEqual(['8', '8-1'])
+
+        const bad = manager.beginImportBatch()
+        manager.addImportedRecord({ name: 'SYNTH_C', receptionNumber: '9', lotAddress: 'X 3' }, bad)
+        manager.abortImportBatch(bad)
+        expect(manager.sampleLogs.map(l => l.receptionNumber)).toEqual(['8', '8-1'])
+        manager.abortImportBatch(ok)   // 이미 쓴 묶음은 되돌리지 않는다
+        expect(manager.sampleLogs.map(l => l.receptionNumber)).toEqual(['8', '8-1'])
     })
 })

@@ -485,7 +485,8 @@ test.describe('저장 직전 검증·저장 실패 (PR #22 codexa 리뷰 MAJOR-1
                 { id: 's1', receptionNumber: '1', sampleType: '가축분퇴비' },
                 { id: 'c2', receptionNumber: '2', sampleType: '가축분퇴비' },
             ];
-            m.onAfterLoad(m.sampleLogs, String(y));
+            // 로드는 기준값으로 「실제로 저장소에 남은 쪽」(1건)을 기억한다 (BaseSampleManager._cacheMergedLogs, SLS-1-325)
+            m._rememberStoredLogs(key, localStorage.getItem(key));
             m.refreshFromStorage();
             return m.sampleLogs.length;
         }, YEAR);
@@ -493,27 +494,37 @@ test.describe('저장 직전 검증·저장 실패 (PR #22 codexa 리뷰 MAJOR-1
     });
 });
 
-// ⚠️ 이 describe는 결함을 **그대로 고정**한다(티켓 지시: 재현만, 수정 금지). 집계 키를 고치는 티켓에서 기대값을 바꿔야 한다.
-test.describe('통계 액비 키 불일치 — 재현만 한다(고치지 않음)', () => {
-    test('저장값 「가축분뇨발효액」이 집계 키 「가축분액비」와 달라 별도 막대로 센다', async ({ page }) => {
+// SLS-1-324 때 재현만 해 두었던 결함을 SLS-1-325에서 고쳤다 — 저장값은 그대로 두고 집계·표시에서 합친다.
+test.describe('통계 — 시료종류·축종의 옛 표기를 한 막대로 합친다 (SLS-1-325)', () => {
+    test('저장값 「가축분뇨발효액」·「가축분액비」는 한 막대, 「닭·오리 등」·「닭/오리」도 한 막대다', async ({ page }) => {
         await open(page, { seed: [
             seedRow(1, { sampleType: '가축분퇴비', animalType: '돼지' }),
             seedRow(2, { sampleType: '가축분뇨발효액', animalType: '돼지' }),
             seedRow(3, { sampleType: '가축분뇨발효액', animalType: '닭·오리 등' }),
+            seedRow(4, { sampleType: '가축분액비', animalType: '닭/오리' }),
         ] });
         const result = await page.evaluate(() => {
             const m = window.compostManager;
             m.showStatistics();
-            const bars = [...document.querySelectorAll('#statsByCompostType .stat-bar-row, #statsByCompostType > *')]
+            const bars = [...document.querySelectorAll('#statsByCompostType > *')]
                 .map(el => el.textContent.replace(/\s+/g, ' ').trim());
             const animals = [...document.querySelectorAll('#statsByAnimalType > *')]
                 .map(el => el.textContent.replace(/\s+/g, ' ').trim());
             return { bars, animals };
         });
-        // 재현 사실만 기록한다: 「가축분액비」 막대는 0건, 실제 액비 2건은 「가축분뇨발효액」 막대에 있다
         const joined = result.bars.join(' | ');
-        expect(joined).toMatch(/가축분액비\s*0/);
-        expect(joined).toMatch(/가축분뇨발효액\s*2/);
-        expect(result.animals.join(' | ')).toMatch(/닭·오리 등\s*1/);
+        expect(joined).toMatch(/가축분뇨발효액\s*3/);
+        expect(joined).not.toContain('가축분액비');
+        const animals = result.animals.join(' | ');
+        expect(animals).toMatch(/닭·오리 등\s*2/);
+        expect(animals).not.toContain('닭/오리');
+        // 저장된 옛 값은 바꾸지 않는다
+        const stored = await page.evaluate((y) => JSON.parse(localStorage.getItem(`compostSampleLogs_${y}`)), YEAR);
+        expect(stored.find(l => l.id === 'seed-4')).toMatchObject({ sampleType: '가축분액비', animalType: '닭/오리' });
+        // 목록 배지도 같은 이름으로 보인다
+        await page.evaluate(() => window.compostManager.switchView('list'));
+        const row = page.locator('#logTableBody tr', { hasText: '시드4(가명)' }).first();
+        await expect(row).toContainText('가축분뇨발효액');
+        await expect(row).toContainText('닭·오리 등');
     });
 });

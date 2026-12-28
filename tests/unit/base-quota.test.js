@@ -264,35 +264,41 @@ describe('토스트 정직성', () => {
     })
 })
 
-describe('deleteSample — quota 시에도 클라우드 삭제는 수행, success 토스트는 억제', () => {
-    it('8. base: firestoreDb.delete 호출됨 + "삭제되었습니다" 미출력', async () => {
+// SLS-1-325: 예전 계약(로컬이 차도 클라우드에서는 지운다)을 뒤집었다. 로컬에 못 쓴 삭제는
+// 어디에서도 지우지 않고 목록에 남긴다 — 클라우드만 지우면 화면·저장소·클라우드가 서로 어긋나고,
+// 사용자에게는 「삭제 안 됨」과 「삭제됨」이 섞여 보인다.
+describe('deleteSample — quota면 지우지 않는다 (로컬·클라우드 모두), success 토스트도 없다', () => {
+    it('8. base: firestoreDb.delete 미호출 + 목록에 남음 + "삭제되었습니다" 미출력', async () => {
         const del = vi.fn().mockResolvedValue(true)
         window.firestoreDb = { isEnabled: () => true, batchSave: vi.fn().mockResolvedValue(true), delete: del }
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
 
         const m = createBaseManager()
         m.filterAndRenderLogs = vi.fn()
-        await m.deleteSample('c1')
+        expect(await m.deleteSample('c1')).toBe(false)
 
-        expect(del).toHaveBeenCalledWith('compost', 2026, 'c1')
+        expect(del).not.toHaveBeenCalled()
+        expect(m.sampleLogs.map(l => l.id)).toEqual(['c1'])
         const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
         expect(messages).not.toContain('삭제되었습니다')
+        expect(messages).toContain('저장하지 못했습니다')
     })
 
-    it('8b. soil: success 토스트 억제 (오버라이드 경로)', async () => {
+    it('8b. soil: 클라우드 삭제 미호출 + 목록에 남음 (오버라이드 경로)', async () => {
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
         const m = createSoilManager()
         m.filterAndRenderLogs = vi.fn()
         m.firebaseDeleteRecords = vi.fn()
         m.cancelEditMode = vi.fn()
-        await m.deleteSample('s1')
+        expect(await m.deleteSample('s1')).toBe(false)
 
-        expect(m.firebaseDeleteRecords).toHaveBeenCalledWith('s1')
+        expect(m.firebaseDeleteRecords).not.toHaveBeenCalled()
+        expect(m.sampleLogs.map(l => l.id)).toEqual(['s1'])
         const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
         expect(messages).not.toContain('삭제되었습니다')
     })
 
-    it('8c. soil deleteGroup: success 토스트 억제 (세 번째 삭제 경로)', async () => {
+    it('8c. soil deleteGroup: 클라우드 삭제 미호출 + 그룹이 남음 (세 번째 삭제 경로)', async () => {
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
         const m = createSoilManager()
         m.sampleLogs = [
@@ -302,9 +308,10 @@ describe('deleteSample — quota 시에도 클라우드 삭제는 수행, succes
         m.filterAndRenderLogs = vi.fn()
         m.firebaseDeleteRecords = vi.fn()
         m.cancelEditMode = vi.fn()
-        await m.deleteGroup('g1', '503')
+        expect(await m.deleteGroup('g1', '503')).toBe(false)
 
-        expect(m.firebaseDeleteRecords).toHaveBeenCalledWith(['s1', 's2'])
+        expect(m.firebaseDeleteRecords).not.toHaveBeenCalled()
+        expect(m.sampleLogs.map(l => l.id)).toEqual(['s1', 's2'])
         const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
         expect(messages).not.toContain('삭제되었습니다')
     })

@@ -71,7 +71,7 @@ test.describe('흙토람 일괄입력용 폼 항목 (SLS-1-200)', () => {
 
             // 다른 값만 고치고 저장 — 신규 항목은 손대지 않는다
             document.getElementById('farmName').value = '다라농장';
-            m.saveLogs = () => {};
+            m.saveLogs = () => { m._lastWriteFailure = null; }; // 저장 성공을 알린다 (commitLogChange 계약)
             m.showToast = () => {};
             m.switchView = () => {};
             await m.submitForm(new Event('submit'));
@@ -118,7 +118,7 @@ test.describe('흙토람 일괄입력용 폼 항목 (SLS-1-200)', () => {
             document.getElementById('samplingDate').value = `${year}-06-20`;
             document.getElementById('isFarm').value = '미해당';
 
-            m.saveLogs = () => {}; m.showToast = () => {}; m.switchView = () => {};
+            m.saveLogs = () => { m._lastWriteFailure = null; }; m.showToast = () => {}; m.switchView = () => {}; // saveLogs: 저장 성공을 알린다
             await m.submitForm(new Event('submit'));
 
             const log = m.sampleLogs.find(l => l.id === 'c1');
@@ -140,7 +140,7 @@ test.describe('흙토람 일괄입력용 폼 항목 (SLS-1-200)', () => {
             m.selectedYear = year;
             m.sampleLogs = [];
             m.editingId = null;
-            m.saveLogs = () => {};
+            m.saveLogs = () => { m._lastWriteFailure = null; }; // 저장 성공을 알린다 (commitLogChange 계약)
             m.showToast = () => {};
             m.switchView = () => {};
 

@@ -38,7 +38,7 @@
             color: #fcd34d !important;
         }
     </style>
-  <script type="module" crossorigin src="../assets/compost-DpoaRwuF.js"></script>
+  <script type="module" crossorigin src="../assets/compost-B-tzORXa.js"></script>
   <link rel="modulepreload" crossorigin href="../assets/frame-guard-BIL41LH3.js">
   <link rel="modulepreload" crossorigin href="../assets/address-parser-DL35GIDJ.js">
   <link rel="modulepreload" crossorigin href="../assets/xlsx.min-D7RyfZLS.js">
@@ -48,10 +48,10 @@
   <link rel="modulepreload" crossorigin href="../assets/toast-CYVUzQgW.js">
   <link rel="modulepreload" crossorigin href="../assets/address-DoDbvPiJ.js">
   <link rel="modulepreload" crossorigin href="../assets/index.esm-BpEHJhJs.js">
-  <link rel="modulepreload" crossorigin href="../assets/storage-manager-Bxiv7bC-.js">
+  <link rel="modulepreload" crossorigin href="../assets/storage-manager-kQ7-do8j.js">
   <link rel="modulepreload" crossorigin href="../assets/compost-fields-BVIU25OO.js">
   <link rel="stylesheet" crossorigin href="../assets/address-parser-CllXYWlp.css">
-  <link rel="stylesheet" crossorigin href="../assets/compost-BsEpRv2G.css">
+  <link rel="stylesheet" crossorigin href="../assets/compost-BD40YBAD.css">
   <link rel="stylesheet" crossorigin href="../assets/tailwind-output-uplGniQ-.css">
 </head>
 
@@ -340,6 +340,56 @@
                                     </div>
                                 </div>
 
+                                <!-- 액비도 함께 접수 (SLS-1-324) — 신규 접수에서 가축분퇴비를 고른 때만 보인다 -->
+                                <div class="form-row single" id="liquidCompanionRow">
+                                    <div class="form-field full-width">
+                                        <label class="liquid-companion-toggle" for="includeLiquid">
+                                            <input type="checkbox" id="includeLiquid" aria-controls="liquidCompanionPanel" aria-expanded="false">
+                                            <span>💧 액비도 함께 접수</span>
+                                        </label>
+                                        <p class="liquid-companion-hint">같은 농장의 가축분뇨발효액을 한 번에 접수합니다. 퇴비 접수번호 다음 번호가 액비에 붙습니다.</p>
+                                        <div id="liquidCompanionPanel" class="liquid-companion-panel hidden" role="group" aria-label="액비 접수 내용">
+                                            <p class="liquid-number-line">액비 접수번호 <strong id="liquidReceptionNumber">-</strong> <span class="liquid-number-sub">(퇴비 번호 다음)</span></p>
+                                            <p id="liquidNumberWarning" class="liquid-warning hidden" role="alert"></p>
+                                            <p id="liquidAnimalNotice" class="liquid-notice hidden" role="status"></p>
+                                            <p class="liquid-panel-note">농가·연락처·주소·면적·축종·통보방법·접수일자는 퇴비와 같습니다. 아래 칸은 퇴비 값을 따라가고, 액비만 다르면 고쳐 쓰세요.</p>
+                                            <div class="form-row">
+                                                <div class="form-field">
+                                                    <label for="liquidSamplingDate">액비 채취 년 월 일 <span class="liquid-follow" data-follow-for="samplingDate"></span></label>
+                                                    <input type="date" id="liquidSamplingDate">
+                                                </div>
+                                                <div class="form-field">
+                                                    <label for="liquidProductionDate">액비 생산 년 월 일 <span class="liquid-follow" data-follow-for="productionDate"></span></label>
+                                                    <input type="date" id="liquidProductionDate">
+                                                </div>
+                                            </div>
+                                            <div class="form-row">
+                                                <div class="form-field">
+                                                    <label for="liquidSampleCount">액비 시료수 <span class="liquid-follow" data-follow-for="sampleCount"></span></label>
+                                                    <input type="number" id="liquidSampleCount" min="1" value="1">
+                                                </div>
+                                                <div class="form-field">
+                                                    <label for="liquidPurpose">액비 목적(용도) <span class="liquid-follow" data-follow-for="purpose"></span></label>
+                                                    <input type="text" id="liquidPurpose" placeholder="목적(용도) 입력">
+                                                </div>
+                                            </div>
+                                            <div class="form-row single">
+                                                <div class="form-field full">
+                                                    <label for="liquidRawMaterials">액비 검사에 따른 자료 <span class="liquid-follow" data-follow-for="rawMaterials"></span></label>
+                                                    <textarea id="liquidRawMaterials" rows="2" placeholder="예: 돈분뇨 100%"></textarea>
+                                                </div>
+                                            </div>
+                                            <div class="form-row single">
+                                                <div class="form-field full">
+                                                    <label for="liquidNote">액비 비고 <span class="liquid-follow" data-follow-for="note"></span></label>
+                                                    <input type="text" id="liquidNote" placeholder="추가 메모">
+                                                </div>
+                                            </div>
+                                            <button type="button" id="liquidFollowAllBtn" class="liquid-follow-all">액비 칸을 모두 퇴비 값으로 되돌리기</button>
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <!-- 축종 -->
                                 <div class="form-row single">
                                     <div class="form-field full-width">
@@ -595,10 +645,22 @@
                 <button type="button" class="modal-close" id="closeRegistrationModal">&times;</button>
             </div>
             <div class="modal-body">
+                <h4 id="resultPrimaryHeading" class="result-heading hidden"></h4>
                 <table class="result-table">
                     <tbody id="resultTableBody">
                     </tbody>
                 </table>
+                <!-- 퇴비+액비를 함께 접수했을 때만 보인다 (SLS-1-324) -->
+                <div id="resultCompanionWrap" class="hidden">
+                    <div class="result-heading-row">
+                        <h4 id="resultCompanionHeading" class="result-heading"></h4>
+                        <button type="button" class="btn-secondary result-companion-edit" id="editCompanionBtn">이 건 수정</button>
+                    </div>
+                    <table class="result-table">
+                        <tbody id="resultCompanionBody">
+                        </tbody>
+                    </table>
+                </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn-secondary" id="closeResultBtn">닫기</button>

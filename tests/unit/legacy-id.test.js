@@ -275,33 +275,112 @@ describe('메모리에만 있는 id는 로컬에 써지기 전에 클라우드�
         expect(uploadedIds()).toEqual(['k'])
     })
 
-    it('연도 로드(클라우드 병합): 로컬에 옛 접수가 있으면 병합 결과를 캐시하지도, 옛 접수를 올리지도 않는다', async () => {
-        localStorage.setItem(KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9' }]))
-        const before = localStorage.getItem(KEY)
-        const a = openWindow()
-        Object.assign(a, { _firebaseCache: new Map(), FileAPI: null, onAfterLoad: () => null, getAdditionalMigrations: () => [] })
+    /** 클라우드가 켜진 창 — loadYearData가 서버 응답(res)과 로컬을 병합한다 */
+    const cloudWindow = (res) => {
+        const m = openWindow()
+        Object.assign(m, { _firebaseCache: new Map(), FileAPI: null, onAfterLoad: () => null, getAdditionalMigrations: () => [] })
         window.firebaseConfig = { isEnabled: () => true }
+        m.loadFromFirebase = async () => res
+        return m
+    }
+    const C = { id: 'c1', receptionNumber: '5', syncedAt: 1 }           // 서버에 있는 접수
+    const D = { id: 'd', receptionNumber: '7', name: '지워짐', syncedAt: 1 }   // 올린 적 있는데 서버에서 지워진 접수
+
+    it('연도 로드(클라우드 병합): 옛 접수가 있어도 병합 결과를 캐시한다 — 옛 접수는 ID 없는 그대로 쓰고 올리지 않는다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9' }]))
+        const a = cloudWindow({ data: [C], fromCache: false })
         const { batchSave, uploadedIds } = cloud()
-        a.loadFromFirebase = async () => ({ data: [{ id: 'c1', receptionNumber: '5', syncedAt: 1 }], fromCache: false })
         await a.loadYearData('2026')
-        expect(localStorage.getItem(KEY)).toBe(before)
-        expect(a.sampleLogs.map(l => l.receptionNumber).sort()).toEqual(['1', '5', '9'])
+        expect(stored()).toEqual([legacy[0], C, { id: 'k', receptionNumber: '9' }])   // 옛 접수에 id가 써지지 않았다
+        expect(a.sampleLogs.map(l => l.receptionNumber)).toEqual(['1', '5', '9'])
+        expect(a.sampleLogs.every(l => typeof l.id === 'string' && l.id !== '')).toBe(true)
         expect(uploadedIds()).toEqual(['k'])                    // 로컬 전용 중 ID가 저장돼 있는 것만
-        // 첫 저장이 병합 결과와 id를 함께 쓰고, 그때 올린다
+        // 첫 저장이 id를 쓰고, 그때 올린다
         batchSave.mockClear()
         await a.saveLogs()
-        expect(stored().map(l => l.receptionNumber).sort()).toEqual(['1', '5', '9'])
+        expect(stored().map(l => l.receptionNumber)).toEqual(['1', '5', '9'])
         expect(stored().every(l => l.id)).toBe(true)
         expect(uploadedIds().sort()).toEqual(stored().map(l => String(l.id)).sort())
     })
 
-    it('연도 로드(클라우드 병합): ID 없는 접수가 없으면 예전처럼 캐시하고 로컬 전용분을 올린다', async () => {
-        localStorage.setItem(KEY, JSON.stringify([{ id: 'k', receptionNumber: '9' }]))
-        const a = openWindow()
-        Object.assign(a, { _firebaseCache: new Map(), FileAPI: null, onAfterLoad: () => null, getAdditionalMigrations: () => [] })
+    it('4차 리뷰 MAJOR: 서버 삭제를 확인한 접수는 첫 저장 전에 오프라인으로 다시 읽어도 되살아나지 않고 다시 올라가지도 않는다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([legacy[0], D]))
+        const a = cloudWindow({ data: [C], fromCache: false })
+        const { uploadedIds } = cloud()
+        await a.loadYearData('2026')
+        expect(a.sampleLogs.map(l => l.receptionNumber)).toEqual(['1', '5'])
+        expect(stored()).toEqual([legacy[0], C])                // 삭제가 저장소에도 반영됐다
+
+        // 저장하지 않은 채 오프라인: 메모리 캐시가 만료된 뒤 같은 연도를 다시 읽는다(삭제 보류 읽기)
+        a._firebaseCache.clear()
+        a.loadFromFirebase = async () => ({ data: [C], fromCache: true })
+        await a.loadYearData('2026')
+        expect(a.sampleLogs.map(l => l.receptionNumber)).toEqual(['1', '5'])
+        expect(stored()).toEqual([legacy[0], C])
+        expect(uploadedIds()).toEqual([])                       // D도, 아직 안 써진 옛 접수도 올리지 않는다
+
+        // 그 뒤 첫 저장: 옛 접수는 한 건으로 id를 받는다
+        await a.saveLogs()
+        expect(stored().map(l => l.receptionNumber)).toEqual(['1', '5'])
+        expect(stored().every(l => l.id)).toBe(true)
+    })
+
+    it('연도 로드를 되풀이해도 저장소 문자열이 같다 — 읽어 둔 다른 창의 저장이 까닭 없이 거부되지 않는다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([legacy[0], C]))
+        const a = cloudWindow({ data: [C], fromCache: false })
+        cloud()
+        await a.loadYearData('2026')
+        const cached = localStorage.getItem(KEY)
+        const b = openWindow()
+        a._firebaseCache.clear()
+        await a.loadYearData('2026')
+        expect(localStorage.getItem(KEY)).toBe(cached)
+        expect(rename(b, '1', 'B가고침')).toBe(true)
+        expect(stored().map(l => [l.receptionNumber, l.name])).toEqual([['1', 'B가고침'], ['5', undefined]])
+    })
+
+    it('병합 캐시가 저장소를 바꿨으면, 그 전에 읽어 둔 창의 저장은 거부되고 다시 읽는다 — 옛 접수는 한 건이다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([legacy[0], D]))
+        const b = openWindow()                                  // 캐시 쓰기 전의 대장을 읽은 창
+        const a = cloudWindow({ data: [C], fromCache: false })
+        cloud()
+        await a.loadYearData('2026')
+        expect(rename(b, '1', 'B가고침')).toBe(false)
+        expect(b._lastCommitReason).toBe('legacy')
+        expect(stored()).toEqual([legacy[0], C])
+        expect(rename(b, '1', 'B가고침')).toBe(true)
+        expect(stored().map(l => [l.receptionNumber, l.name])).toEqual([['1', 'B가고침'], ['5', undefined]])
+        // A는 B가 쓴 id를 모른다 — A의 저장도 거부된 뒤 다시 읽어 한 건으로 남는다
+        expect(rename(a, '1', 'A가고침')).toBe(false)
+        expect(rename(a, '1', 'A가고침')).toBe(true)
+        expect(stored().map(l => [l.receptionNumber, l.name])).toEqual([['1', 'A가고침'], ['5', undefined]])
+        expect(new Set(stored().map(l => l.id)).size).toBe(2)
+    })
+
+    it('토양(자체 마이그레이션·후처리 경로)도 같다 — 삭제된 접수는 오프라인 재읽기에서 되살아나지 않는다', async () => {
+        const soilLegacy = { receptionNumber: '1', name: '옛토양', isComplete: false }
+        localStorage.setItem(SOIL_KEY, JSON.stringify([soilLegacy, { ...D, isComplete: false }]))
+        const a = openSoilWindow()
+        Object.assign(a, { _firebaseCache: new Map(), FileAPI: null })
         window.firebaseConfig = { isEnabled: () => true }
         const { uploadedIds } = cloud()
-        a.loadFromFirebase = async () => ({ data: [{ id: 'c1', receptionNumber: '5', syncedAt: 1 }], fromCache: false })
+        const soilC = { ...C, isComplete: false }
+        a.loadFromFirebase = async () => ({ data: [soilC], fromCache: false })
+        await a.loadYearData('2026')
+        expect(stored(SOIL_KEY).map(l => [l.receptionNumber, l.id])).toEqual([['1', undefined], ['5', 'c1']])
+
+        a._firebaseCache.clear()
+        a.loadFromFirebase = async () => ({ data: [soilC], fromCache: true })
+        await a.loadYearData('2026')
+        expect(a.sampleLogs.map(l => l.receptionNumber)).toEqual(['1', '5'])
+        expect(stored(SOIL_KEY).map(l => [l.receptionNumber, l.id])).toEqual([['1', undefined], ['5', 'c1']])
+        expect(uploadedIds()).toEqual([])
+    })
+
+    it('연도 로드(클라우드 병합): ID 없는 접수가 없으면 예전처럼 캐시하고 로컬 전용분을 올린다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([{ id: 'k', receptionNumber: '9' }]))
+        const a = cloudWindow({ data: [C], fromCache: false })
+        const { uploadedIds } = cloud()
         await a.loadYearData('2026')
         expect(stored().map(l => l.id).sort()).toEqual(['c1', 'k'])
         expect(uploadedIds()).toEqual(['k'])

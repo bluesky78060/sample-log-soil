@@ -683,4 +683,45 @@ test.describe('ID 없는 옛 대장 — 두 창이 읽고 차례로 저장해도
         expect(await soilStored(page)).toEqual(afterOther);
         expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs.map((l) => l.id))).toEqual(['other-0', 'other-1']);
     });
+
+    // 옛 접수가 있다고 병합 캐시를 건너뛰면, 서버 삭제를 확인한 접수가 저장 전 오프라인 재읽기에서 되살아나 다시 올라간다.
+    // 클라우드는 가짜 객체다 — 서버 응답만 꾸미고 올리기는 세기만 한다.
+    test('퇴비: 클라우드 병합 결과를 저장소에 남긴다(옛 접수는 ID 없는 그대로) — 지워진 접수는 오프라인으로 다시 읽어도 되살아나지 않는다', async ({ page }) => {
+        const synced = { syncedAt: `${YEAR}-03-02T00:00:00.000Z` };
+        const L = noId(compostRow(1));
+        const D = compostRow(7, synced);   // 올린 적 있는데 서버에서 지워진 접수
+        const C = compostRow(5, synced);   // 서버에 있는 접수
+        await stale(page);
+        await openCompost(page, [L, D]);
+        const load = (fromCache) => page.evaluate(async ({ C, fromCache, YEAR }) => {
+            const w = /** @type {any} */ (window);
+            const m = w.compostManager;
+            w.__uploaded = w.__uploaded || [];
+            w.firebaseConfig = { isEnabled: () => true };
+            w.firestoreDb = {
+                isEnabled: () => true,
+                batchSave: async (_type, _year, docs) => { w.__uploaded.push(...docs.map((d) => String(d.id))); return true; },
+                save: async (_type, _year, id) => { w.__uploaded.push(String(id)); return true; },
+                delete: async () => true,
+            };
+            m._firebaseCache.clear();   // 메모리 캐시 만료
+            m.loadFromFirebase = async () => ({ data: [C], fromCache });
+            await m.loadYearData(YEAR);
+            return { memory: m.sampleLogs.map((l) => l.receptionNumber), uploaded: w.__uploaded };
+        }, { C, fromCache, YEAR });
+
+        expect((await load(false)).memory).toEqual(['1', '5']);
+        expect(await compostStored(page)).toEqual([L, C]);
+
+        const offline = await load(true);   // 저장하지 않은 채 오프라인(삭제 보류 읽기)
+        expect(offline.memory).toEqual(['1', '5']);
+        expect(offline.uploaded).toEqual([]);
+        expect(await compostStored(page)).toEqual([L, C]);
+
+        // 첫 저장: 옛 접수는 한 건으로 id를 받고, 그때 올라간다
+        await page.evaluate((id) => /** @type {any} */ (window).compostManager.toggleComplete(id), await memoryIdOf(page, 'compostManager', '1'));
+        const final = await compostStored(page);
+        expect(final.map((l) => [l.receptionNumber, l.isComplete])).toEqual([['1', true], ['5', false]]);
+        expect(final.every((l) => typeof l.id === 'string' && l.id !== '')).toBe(true);
+    });
 });

@@ -1024,15 +1024,18 @@ class BaseSampleManager {
 
     /**
      * 클라우드 병합 결과를 localStorage에 저장 (Quota 보호). 기준값은 실제로 저장소에 남은 쪽이다 (SLS-1-325).
-     * 로컬에 ID 없는 옛 접수가 있었으면(memoryIds) 캐시하지 않는다 — 읽는 자리에서 id를 쓰지 않는다. 다음 저장이 병합 결과와 함께 쓴다.
+     * 메모리에서만 붙인 id(memoryIds)는 빼고 쓴다 — 옛 접수는 저장소에 ID 없는 그대로 남고, id는 이 창의 다음 저장이 쓴다.
+     * ⚠️ 옛 접수가 있다고 캐시를 건너뛰지 않는다: 서버 삭제를 확인한 접수가 저장소에 남아,
+     *    다음 오프라인 읽기(삭제 보류)에서 되살아나 다시 올라간다.
      */
     _cacheMergedLogs(key, localRaw, mergedLogs, memoryIds = null) {
         this._rememberStoredLogs(key, localRaw, memoryIds);
-        if (this._memoryOnlyIds) return;
         try {
-            const mergedRaw = JSON.stringify(mergedLogs);
+            const mergedRaw = JSON.stringify(memoryIds?.size
+                ? mergedLogs.map(l => (memoryIds.has(String(l?.id)) ? { ...l, id: undefined } : l))
+                : mergedLogs);
             localStorage.setItem(key, mergedRaw);
-            this._rememberStoredLogs(key, mergedRaw);
+            this._rememberStoredLogs(key, mergedRaw, memoryIds);
         } catch (e) {
             if (!BaseSampleManager._isQuotaError(e)) throw e;
             (window.logger?.warn || console.warn)('데이터 캐싱 중 localStorage 용량 초과:', e);

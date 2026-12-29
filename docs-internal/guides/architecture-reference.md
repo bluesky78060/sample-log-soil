@@ -56,9 +56,10 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
 - 수정 폼을 여는 곳은 `_rememberEditSnapshot(records)`, 저장은 `absorbStoredLogs({ requireBase: true })` 뒤
   `_editWouldOverwrite(next)`가 참이면 쓰지 않고 알린다 — 연 뒤 들인 다른 창의 변경은 병합이 「이 창이 고쳤다」로 본다.
   기다림(await) 뒤에는 다시 들이고 다시 확인한다 — 그사이 지워진 접수를 되살리지 않게.
-- **읽는 자리에서는 연도 키에 쓰지 않는다.** ID 없는 옛 접수는 `_giveMemoryIds()`가 메모리에서만 무작위 id를 붙이고(`_memoryOnlyIds`), 그 id는 이 창의 다음 저장과 함께 들어간다.
+- **읽는 자리에서 id를 저장소에 쓰지 않는다.** ID 없는 옛 접수는 `_giveMemoryIds()`가 메모리에서만 무작위 id를 붙이고(`_memoryOnlyIds`), 그 id는 이 창의 다음 저장과 함께 들어간다.
   그 전에 저장소가 바뀌었으면 `_writeStoredLogs`는 합치지 않고 `'legacy'`로 거부한 뒤 다시 읽는다 — ID 없는 기록은 저쪽 기록과 짝을 지을 수 없어 합치면 두 건이 된다.
   내용 해시 id는 쓰지 않는다 — 같은 백업을 복원한 다른 PC 사본이 같은 id를 받아 클라우드 한 문서에 겹쳐 쓴다.
+- 클라우드 병합 캐시(`_cacheMergedLogs`)는 옛 접수가 있어도 쓴다 — 메모리에서만 붙인 id만 빼고. 건너뛰면 서버 삭제를 확인한 접수가 저장소에 남아 오프라인 재읽기(삭제 보류)에서 되살아나 다시 올라간다.
 - 클라우드에 올리는 경로는 `_withoutMemoryOnlyIds()`를 거친다 — 로컬에 써지기 전의 id가 먼저 올라가면 다음에 읽는 창이 같은 접수에 다른 id를 붙인다.
 - JSON 「추가」(`mergeJSONDataDetailed`)는 이미 있는 id(`String` 비교)를 불러오지 않는다 — 내용이 같으면 건너뛰고, 다르면 지금 것을 두고 건수·접수번호로 알린다.
   새 id 사본으로 더하지 않는다: 사본은 원본과 같은 접수번호·그룹·묶음이라 그룹 수정·흙토람 결과 연동이 원본을 바꾸고, 같은 백업을 다시 추가할 때마다 는다.

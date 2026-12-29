@@ -1877,6 +1877,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 unitButtons.forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
                 unitToggle.dataset.unit = newUnit;
+                this.updateFirstCrop(parcelId);
             });
         });
     }
@@ -2029,7 +2030,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         const cropArea = areaInput.value.trim();
         const unit = unitToggle ? unitToggle.dataset.unit : 'm2';
 
-        if (cropName && cropArea) {
+        // 작물이 둘 이상이면 비워도 자리를 남긴다 — 빼면 다음 입력이 뒤 작물을 덮는다. 빈 자리는 저장 때 뺀다 (SLS-1-333)
+        if (cropName || cropArea || parcel.crops.length > 1) {
             if (parcel.crops.length === 0) {
                 const crop = { name: cropName, area: cropArea, code: '', unit: unit };
                 // 칸을 비웠다 다시 쓴 첫 작물은 그 작물이다 — 결과 행을 잇는다 (SLS-1-314)
@@ -2040,11 +2042,9 @@ class SoilSampleManager extends window.BaseSampleManager {
                 parcel.crops[0].area = cropArea;
                 parcel.crops[0].unit = unit;
             }
-        } else {
-            if (parcel.crops.length === 1 && (!parcel.crops[0].name || !parcel.crops[0].area)) {
-                if (parcel.crops[0]._resultKey) parcel._vacantResultKey = parcel.crops[0]._resultKey;
-                parcel.crops = [];
-            }
+        } else if (parcel.crops.length === 1) {
+            if (parcel.crops[0]._resultKey) parcel._vacantResultKey = parcel.crops[0]._resultKey;
+            parcel.crops = [];
         }
 
         this.updateParcelSummary(parcelId);
@@ -2498,8 +2498,22 @@ class SoilSampleManager extends window.BaseSampleManager {
     // 폼 제출 처리
     // ========================================
 
+    /** 이름 없는 작물을 뺀 저장용 필지 사본 — 폼은 그대로 둔다(저장이 막히면 이어서 고친다) */
+    _withoutUnnamedCrops(parcel) {
+        const crops = parcel.crops.filter(c => (c.name || '').trim());
+        // 작물이 하나도 안 남으면 빈 자리의 결과 행은 대표 지번 행이 잇는다
+        const vacant = crops.length === 0 && parcel.crops.find(c => c._resultKey)?._resultKey;
+        return { ...parcel, crops, ...(vacant ? { _vacantResultKey: vacant } : {}) };
+    }
+
     submitForm() {
-        const validParcels = this.parcels.filter(p => p.lotAddress.trim());
+        const filledParcels = this.parcels.filter(p => p.lotAddress.trim());
+        const unnamed = filledParcels.find(p => p.crops.some(c => !(c.name || '').trim() && !['', '0'].includes(String(c.area ?? '').trim())));
+        if (unnamed) {
+            this.showToast(`${unnamed.lotAddress}: 작물명 없이 면적만 있어 저장하지 않았습니다. 작물명을 쓰거나 면적을 지워 주세요.`, 'warning');
+            return;
+        }
+        const validParcels = filledParcels.map(p => this._withoutUnnamedCrops(p));
         if (validParcels.length === 0) {
             this.showToast('최소 1개의 필지 주소를 입력해주세요.', 'warning');
             return;
@@ -2571,14 +2585,15 @@ class SoilSampleManager extends window.BaseSampleManager {
      * 필지×작물 채번 → 레코드 배열 생성 (그룹 수정·신규 등록 공유).
      * oldGroupLogs가 있으면 그룹 수정(기존 ID 보존), 없으면 신규.
      * 한 필지에 작물이 2개 이상이면 기본번호·기본번호-1·-2 형태로 분할(하위필지는 분할 안 함).
+     * numbers가 있으면 필지별 번호를 그대로 쓴다 (_groupEditNumbers).
      */
     _buildLogsForParcels(validParcels, opts) {
-        const { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds } = opts;
+        const { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds, numbers } = opts;
         const isGroupEdit = !!oldGroupLogs;
         const logs = [];
         const pickExisting = this._existingLogPicker(validParcels, oldGroupLogs);
         validParcels.forEach((parcel, index) => {
-            const num = baseNumber + index;
+            const baseNum = numbers ? numbers[index] : `${isFillNumber ? 'F' : ''}${baseNumber + index}`;
             const validCrops = parcel.crops.filter(c => c.name.trim());
             // 하위필지가 있는 필지는 작물이 몇 개든 접수 1건이다 — `-1`, `-2`는 하위 지번이 쓴다 (SLS-1-315,
             // sample-log-electron과 같은 규칙). 하위필지 없는 필지는 종전대로 작물마다 나눈다.
@@ -2586,7 +2601,6 @@ class SoilSampleManager extends window.BaseSampleManager {
 
             if (useSubNumbers) {
                 validCrops.forEach((crop, cropIndex) => {
-                    const baseNum = isFillNumber ? `F${num}` : String(num);
                     const receptionNumber = cropIndex === 0 ? baseNum : `${baseNum}-${cropIndex}`;
                     const existingLog = pickExisting(parcel, crop, cropIndex === 0);
                     logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
@@ -2598,10 +2612,9 @@ class SoilSampleManager extends window.BaseSampleManager {
                     }));
                 });
             } else {
-                const receptionNumber = isFillNumber ? `F${num}` : String(num);
                 const existingLog = pickExisting(parcel, validCrops[0], true);
                 logs.push(window.SoilLogRecord.buildSoilLogRecord(parcel, {
-                    receptionNumber, commonData, groupId, index,
+                    receptionNumber: baseNum, commonData, groupId, index,
                     totalParcels: validParcels.length,
                     isGroupEdit, existingLog,
                     sampleBundleId: bundleIds ? bundleIds[index] : undefined
@@ -2661,8 +2674,62 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     /**
-     * 그룹 수정 모드: 기존 그룹을 통째로 교체. 삭제될 멤버가 있으면 확인 후 진행(취소 시 원본 복원).
+     * 그룹 수정에서 필지마다 유지할 번호, 새 필지는 '' (SLS-1-332).
+     * null = 본번을 바꿨거나 카드로 연 수정이 아니다 — 폼 번호부터 이어 매긴다.
      */
+    _keptParcelNumbers(validParcels, editedNumber) {
+        const { baseOf } = window.ReceptionNumber;
+        const old = this.editingGroupLogs || [];
+        if (!this.editingGroupId || !this.editingCardsTrackLogs || old.length === 0) return null;
+        if (baseOf(editedNumber || '') !== baseOf(old[0].receptionNumber || '')) return null;
+        const fulls = validParcels.map(p => {
+            const rep = old.find(l => String(l.id) === String(p.origLogIds?.[0])); // 접수번호가 가장 앞인 레코드
+            return String(rep?.receptionNumber || '').trim();
+        });
+        const seen = new Set();
+        return fulls.map(full => {
+            const base = baseOf(full);
+            if (seen.has(base) || fulls.includes(base)) return full; // 5와 5-1이 다른 카드면 순서와 무관하게 둘 다 5로 만들지 않는다
+            seen.add(base);
+            return base;
+        });
+    }
+
+    /** 그룹 수정의 필지별 번호 — 기존 필지는 유지, 새 필지는 최대+1. 지운 필지의 번호는 다시 쓰지 않는다 */
+    _groupEditNumbers(validParcels, editedNumber, landClass1) {
+        const kept = this._keptParcelNumbers(validParcels, editedNumber);
+        if (!kept) return undefined;
+        const { isFillNumber } = this._parseReceptionNumber(editedNumber);
+        // 경지구분을 바꾸는 저장이면 유지한 번호도 새 경지구분에서 센다
+        const pool = [...this.sampleLogs,
+            ...this.editingGroupLogs.map(l => ({ receptionNumber: l.receptionNumber, landClass1 }))];
+        let next = window.ReceptionNumber.computeNextNumber(pool, landClass1, { fill: isFillNumber });
+        return kept.map(n => n || `${isFillNumber ? 'F' : ''}${next++}`);
+    }
+
+    /**
+     * 수정 저장이 새로 만드는 중복 접수번호 (SLS-1-332). 같은 경지구분 1차 안에서 단건은 전체 표기, 그룹은 본번과 전체 표기로 본다.
+     * 원래 기록에 있던 (경지구분, 번호)는 넘긴다 — 이미 중복인 옛 자료의 다른 수정까지 막지 않는다.
+     */
+    _newDuplicateNumbers(builtLogs, oldLogs, byBase) {
+        const full = l => String(l.receptionNumber || '').trim();
+        const numOf = byBase ? l => window.ReceptionNumber.baseOf(full(l)) : full;
+        const keyOf = (l, n) => `${l.landClass1 || LAND_CLASS1_DEFAULT}\u0000${n}`;
+        const oldIds = new Set(oldLogs.map(l => String(l.id)));
+        const others = this.sampleLogs.filter(l => !oldIds.has(String(l.id)));
+        const newlyTaken = (l, num) => {
+            const same = o => keyOf(o, num(o)) === keyOf(l, num(l));
+            return !oldLogs.some(same) && others.some(same);
+        };
+        const count = (logs, key) => logs.filter(l => keyOf(l, full(l)) === key).length;
+        return [...new Set(builtLogs.filter(l => {
+            if (!full(l)) return false;
+            if (newlyTaken(l, numOf) || newlyTaken(l, full)) return true; // 5를 갖고 있어도 새로 생긴 5-1은 겹칠 수 있다
+            const fullKey = keyOf(l, full(l)); // 저장본끼리 — 경지구분이 갈린 접수를 한쪽으로 모을 때
+            return count(builtLogs, fullKey) > Math.max(1, count(oldLogs, fullKey));
+        }).map(full))];
+    }
+
     /**
      * 접수번호 표기와 구분의 불변식 검사 — `F` 접두 ⟺ 구분='성토' (SLS-1-223).
      *
@@ -2704,7 +2771,11 @@ class SoilSampleManager extends window.BaseSampleManager {
         // ⚠️ 구분의 **종류**(Set)로 모으면 안 된다 (SLS-1-223 재리뷰 2). 그룹 편집에서
         // 필지를 늘리면 위반 레코드가 1건 → 2건으로 늘어도 구분은 여전히 '성토' 하나라
         // 아래 "악화 없음" 예외를 통과해 새 위반이 저장됐다. 건수를 세야 한다.
-        const offendingParcels = scope.filter(p => RN.namespaceViolation(base, (p.category || mainSub) === '성토'));
+        // 번호를 유지하는 필지는 폼 번호가 아니라 자기 번호로 본다 (SLS-1-332)
+        const kept = this._keptParcelNumbers(allParcels, editedNumber);
+        const numberFor = (p) => (kept && kept[allParcels.indexOf(p)]) || editedNumber;
+        const offendingParcels = scope.filter(p =>
+            RN.namespaceViolation(RN.baseOf(numberFor(p)), (p.category || mainSub) === '성토'));
         if (offendingParcels.length === 0) return true;
 
         /**
@@ -2731,19 +2802,21 @@ class SoilSampleManager extends window.BaseSampleManager {
                 : this.sampleLogs.filter(l => l.id === this.editingLogId);
             // 같은 네임스페이스(F 여부)에서 이미 위반이던 레코드 **수**.
             // 그룹은 멤버 번호가 base, base+1… 로 갈리므로 본번 일치가 아니라 F 여부로 본다.
+            // 번호를 유지하는 수정은 필지마다 F 여부가 달라 전부 센다.
             const wasOffendingCount = beforeLogs.filter((l) => {
                 const b = RN.baseOf(l.receptionNumber || '');
-                return RN.isFillNotation(b) === RN.isFillNotation(base)
+                return (kept || RN.isFillNotation(b) === RN.isFillNotation(base))
                     && RN.namespaceViolation(b, l.subCategory === '성토');
             }).length;
             if (offendingRecordCount <= wasOffendingCount) return true;   // 악화 없음
         }
 
         const offending = offendingParcels[0].category || mainSub;
-        const violation = RN.namespaceViolation(base, offending === '성토');
+        const shown = numberFor(offendingParcels[0]);
+        const violation = RN.namespaceViolation(RN.baseOf(shown), offending === '성토');
         const guide = offending === '성토'
-            ? `성토 시료는 접수번호가 F로 시작해야 합니다 (현재: ${editedNumber}).`
-            : `F로 시작하는 접수번호는 성토 시료에만 씁니다 (현재: ${editedNumber}, 구분: ${offending}).`;
+            ? `성토 시료는 접수번호가 F로 시작해야 합니다 (현재: ${shown}).`
+            : `F로 시작하는 접수번호는 성토 시료에만 씁니다 (현재: ${shown}, 구분: ${offending}).`;
         this.showToast(`${violation}. ${guide} 구분과 접수번호를 함께 맞춰 주세요.`, 'error');
         return false;
     }
@@ -2826,6 +2899,10 @@ class SoilSampleManager extends window.BaseSampleManager {
             : `${reason} 수정을 저장하지 않았습니다. 검정결과를 되돌리지 못했으니 흙토람 화면에서 확인해 주세요.`, 'error');
     }
 
+    _notifyDuplicateNumbers(duplicates) {
+        this.showToast(`접수번호 ${duplicates.join(', ')}이(가) 같은 경지구분에서 겹쳐 저장하지 않았습니다. 접수번호나 경지구분을 확인해 주세요.`, 'error');
+    }
+
     /**
      * 수정 저장. 로컬에 못 쓰면 수정 전으로 되돌리고(옮긴 검정결과도) false — 폼은 그대로 둔다 (SLS-1-325).
      * 예전에는 결과를 안 옮긴 수정이 용량 초과에도 성공으로 끝났다(SLS-1-198) — 저장소엔 옛 값이 남는데 안내는 「완료」였다.
@@ -2854,6 +2931,9 @@ class SoilSampleManager extends window.BaseSampleManager {
         return false;
     }
 
+    /**
+     * 그룹 수정 모드: 기존 그룹을 통째로 교체. 삭제될 멤버가 있으면 확인 후 진행(취소 시 원본 복원).
+     */
     async _submitGroupEdit(validParcels, formData) {
         this.absorbStoredLogs({ requireBase: true });   // 연 뒤 다른 창이 바꾼 것까지 보고 판단한다
         const baseReceptionNumber = formData.get('receptionNumber');
@@ -2864,16 +2944,22 @@ class SoilSampleManager extends window.BaseSampleManager {
         const oldGroupLogs = this.editingGroupLogs;
         const groupId = this.editingGroupId;
         const bundleIds = this._groupEditBundleIds(validParcels, groupId);
+        const numbers = this._groupEditNumbers(validParcels, baseReceptionNumber, commonData.landClass1);
 
         // 새 레코드 생성 (필지 수 × 작물 수에 맞춰, 기존 ID 보존) — 대장은 확인창·결과 이동이 끝난 뒤 바꾼다
         // 깊은 사본 — 결과를 옮기는 사이 폼을 고쳐도(하위 지번 객체는 폼과 공유) 계산한 배치와 저장본이 같다
         const builtLogs = JSON.parse(JSON.stringify(
-            this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds })));
+            this._buildLogsForParcels(validParcels, { baseNumber, isFillNumber, commonData, groupId, oldGroupLogs, bundleIds, numbers })));
         builtLogs.forEach(log => { delete log.addressVerified; }); // 주소 편집 시 검증 초기화
         // 그룹 수정은 연 때의 기록(editingGroupLogs)으로 다시 짓는다 — 그 뒤 바뀐 칸이 있으면 되돌리게 된다
         const inGroup = l => l.groupId === groupId;
         if (this._editWouldOverwrite(builtLogs, inGroup)) {
             this._notifyEditOverwrite();
+            return;
+        }
+        const duplicates = this._newDuplicateNumbers(builtLogs, oldGroupLogs, true);
+        if (duplicates.length > 0) {
+            this._notifyDuplicateNumbers(duplicates);
             return;
         }
 
@@ -2908,6 +2994,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (!stillValid()) return this._abortAfterResultsMoved(moved, '저장하는 사이 연도나 수정 대상이 바뀌어');
         this.absorbStoredLogs({ requireBase: true });   // 결과를 옮기는 사이에도 다른 창이 쓸 수 있다
         if (!stillValid() || this._editWouldOverwrite(builtLogs, inGroup)) return this._abortAfterResultsMoved(moved, '수정 폼을 연 뒤 이 접수가 바뀌거나 지워져');
+        const taken = this._newDuplicateNumbers(builtLogs, oldGroupLogs, true);
+        if (taken.length > 0) return this._abortAfterResultsMoved(moved, `저장하는 사이 접수번호 ${taken.join(', ')}이(가) 다른 접수에 쓰여`);
 
         const newLogs = builtLogs.map(l => window.SoilResultRemap.stripTags(l));
         const change = this.beginLogChange();
@@ -2928,7 +3016,11 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.validateAndMarkLogs(newLogs).catch(err => // 그룹 수정 후 재검증 (백그라운드)
             (window.logger?.error || console.error)('VWORLD 재검증 오류:', err)
         );
-        this.showToast(`${newLogs.length}건의 시료가 수정되었습니다.`, 'success');
+        // numbers가 없으면 기존 필지까지 다시 매긴 저장이라 새 필지로 안내하지 않는다
+        const { baseOf } = window.ReceptionNumber;
+        const oldBases = new Set(oldGroupLogs.map(l => baseOf(l.receptionNumber || '')));
+        const added = numbers ? [...new Set(newLogs.map(l => baseOf(l.receptionNumber)))].filter(n => !oldBases.has(n)) : [];
+        this.showToast(`${newLogs.length}건의 시료가 수정되었습니다.${added.length > 0 ? ` 새 필지 접수번호: ${added.join(', ')}` : ''}`, 'success');
         this.switchView('list');
     }
 
@@ -3020,6 +3112,11 @@ class SoilSampleManager extends window.BaseSampleManager {
             this._notifyEditOverwrite();
             return;
         }
+        const duplicates = this._newDuplicateNumbers([updatedLog], [existingLog], false);
+        if (duplicates.length > 0) {
+            this._notifyDuplicateNumbers(duplicates);
+            return;
+        }
         // 깊은 사본 — 결과를 옮기는 사이 폼을 고쳐도(하위 지번 객체는 폼과 공유) 계산한 배치와 저장본이 같다
         const builtLog = JSON.parse(JSON.stringify(updatedLog));
         const year = this.selectedYear;
@@ -3035,6 +3132,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (!stillValid()) return this._abortAfterResultsMoved(moved, '저장하는 사이 연도나 수정 대상이 바뀌어');
         this.absorbStoredLogs({ requireBase: true });   // 결과를 옮기는 사이에도 다른 창이 쓸 수 있다
         if (!stillValid() || this._editWouldOverwrite([builtLog])) return this._abortAfterResultsMoved(moved, '수정 폼을 연 뒤 이 접수가 바뀌거나 지워져');
+        const taken = this._newDuplicateNumbers([builtLog], [existingLog], false);
+        if (taken.length > 0) return this._abortAfterResultsMoved(moved, `저장하는 사이 접수번호 ${taken.join(', ')}이(가) 다른 접수에 쓰여`);
         // 결과를 옮기는 사이 동기화 등으로 배열이 바뀌었을 수 있다 — 위치를 다시 찾는다
         const at = this.sampleLogs.findIndex(l => l.id === existingLog.id);
         const savedLog = window.SoilResultRemap.stripTags(builtLog);

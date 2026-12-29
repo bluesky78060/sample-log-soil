@@ -74,6 +74,15 @@ autoUpdater.setFeedURL({
 // Windows 설치/제거 시 바로가기 생성/삭제 처리
 if (require('electron-squirrel-startup')) {
   app.quit();
+} else if (!app.requestSingleInstanceLock()) {
+  app.exit(0); // 두 번째 실행은 저장소를 못 열어 입력이 사라진다 (SLS-1-330)
+} else {
+  app.on('second-instance', () => {
+    if (!app.isReady()) return; // 첫 창은 시작 흐름이 만든다
+    if (!mainWindow || mainWindow.isDestroyed()) return createWindow(); // 팝업만 남은 상태
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
 }
 
 // Vite dev server URL — 패키징 전(electron-forge start)에서만 탐색한다.

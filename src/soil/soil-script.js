@@ -331,15 +331,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             this.dateInput.valueAsDate = new Date();
         }
 
-        // 기존 데이터 마이그레이션 (년도 없는 기존 데이터를 현재 년도로 이동)
-        const oldData = SampleUtils.safeParseJSON(this.storageKey, []);
-        if (oldData.length > 0) {
-            const yearKey = this.getStorageKey(this.selectedYear);
-            if (!localStorage.getItem(yearKey)) {
-                localStorage.setItem(yearKey, JSON.stringify(oldData));
-                this.log('기존 데이터를 년도별 저장소로 마이그레이션:', oldData.length, '건');
-            }
-        }
+        this.migrateYearlessData();
 
         // 리스트 뷰 제목 업데이트
         this.updateListViewTitle();
@@ -6106,7 +6098,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         SampleUtils.setupAutoSaveFolderButton({
             moduleKey: 'soil',
             FileAPI: this.FileAPI,
-            selectedYear: this.selectedYear,
+            getSelectedYear: () => this.selectedYear,
             getWebFileHandle: () => this.autoSaveFileHandle,
             setWebFileHandle: (handle) => { this.autoSaveFileHandle = handle; },
             autoSaveCallback: () => this.autoSaveToFile(),

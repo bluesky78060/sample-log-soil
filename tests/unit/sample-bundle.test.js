@@ -441,3 +441,43 @@ describe('흙토람 내보내기 — 묶음은 지번마다 자기 번호의 「
         expect(out.map(o => [o.kind, o.no])).toEqual([['필지', '5'], ['하위필지', '5'], ['필지', '6']])
     })
 })
+
+// SLS-1-325 3차 리뷰 MAJOR 3: JSON 「추가」가 같은 ID·다른 내용을 새 ID 사본으로 더하던 때는, 사본이 원본과 같은 본번이라
+// 사본의 결과 입력이 원본을 덮었다(pH 6.5 → 4.2). 이제 그 건은 불러오지 않는다 — 원본 말고 받을 행이 없다.
+describe('JSON 「추가」 뒤 흙토람 결과 입력 (실제 mergeJSONDataDetailed + HeuktoramManager)', () => {
+    beforeAll(async () => {
+        await import('../../src/shared/utils.js')
+        await import('../../src/shared/BaseSampleManager.js')
+    })
+    const add = (cur, loaded) => W.SampleUtils.mergeJSONDataDetailed(cur, loaded, true)
+
+    it('내용 다른 같은 ID를 추가해도 대장에는 원본뿐이고, 결과 입력은 원본만 바꾼다', () => {
+        const original = rec('A', '1', { name: 'A' })
+        const merged = add([original], [{ ...original, name: 'B' }])
+        expect(merged.conflicts).toHaveLength(1)
+        const m = manager(merged.data, null, {})
+        expect(m.allRows.map(r => r.log)).toEqual([original])
+        m.testResults[keyOf(m, 'A')] = { pH: '6.5' }
+        m.handleCellEdit(keyOf(m, 'A'), 'organicMatter', '21')
+        expect(m.testResults).toEqual({ [keyOf(m, 'A')]: { pH: '6.5', organicMatter: '21' } })
+    })
+
+    it('함께 온 다른 번호의 새 접수에 결과를 입력해도 원본의 결과는 그대로다', () => {
+        const original = rec('A', '1', { name: 'A' })
+        const merged = add([original], [{ ...original, name: 'B' }, rec('N', '2', { name: '새접수' })])
+        const m = manager(merged.data, null, {})
+        expect(m.allRows.map(r => r.log.id).sort()).toEqual(['A', 'N'])
+        m.testResults[keyOf(m, 'A')] = { pH: '6.5' }
+        m.handleCellEdit(keyOf(m, 'N'), 'pH', '4.2')
+        expect(m.testResults[keyOf(m, 'A')]).toEqual({ pH: '6.5' })
+        expect(m.testResults[keyOf(m, 'N')].pH).toBe('4.2')
+    })
+
+    it('같은 백업을 다시 추가해도 결과를 받을 행이 늘지 않는다', () => {
+        const original = rec('A', '1', { name: 'A' })
+        const backup = [{ ...original, name: 'B' }, rec('N', '2')]
+        const once = add([original], backup).data
+        const twice = add(once, backup).data
+        expect(manager(twice, null, {}).allRows).toHaveLength(2)
+    })
+})

@@ -44,6 +44,27 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
 
 초기화: `DOMContentLoaded` → FileAPI → Firebase/자동저장 병렬 init → UI.
 
+**접수 대장 쓰기 규칙 (SLS-1-325)** — 새 저장 경로를 만들 때 지킨다.
+- 연도 키에 `localStorage.setItem`을 직접 하지 않는다. `BaseSampleManager._writeStoredLogs()`(또는 `saveLogs`)가
+  쓰기 직전에 다시 읽어 「이 창이 마지막으로 읽거나 쓴 값」과 3방향으로 합친다 — 직접 쓰면 다른 창의 접수를 지운다.
+- 사용자가 결과를 믿는 조작(접수·수정·삭제·완료·일괄·가져오기)은 `beginLogChange()` → 메모리 수정 →
+  `commitLogChange(change)`가 `false`면 성공 안내·입력 초기화·클라우드 호출을 하지 않는다(메모리는 이미 되돌아가 있다).
+  토양은 `persistRecords(records, change)`가 같은 일을 한다.
+- 같은 레코드를 양쪽 창이 고치면 다른 창의 것을 남기고 알린다. 다른 PC(저장소가 따로)는 이 규칙이 닿지 않는다.
+- 「고쳤다」는 업무 값으로 본다 — 키 순서와 `syncedAt`·`updatedAt`(클라우드 동기화가 바꾸는 칸)은 비교에서 뺀다.
+- 목록을 통째로 바꾸는 조작(JSON 「대체」)은 `commitLogChange(change, { replace: true })` — 합치면 다른 창의 새 접수가 남는다.
+- 수정 폼을 여는 곳은 `_rememberEditSnapshot(records)`, 저장은 `absorbStoredLogs({ requireBase: true })` 뒤
+  `_editWouldOverwrite(next)`가 참이면 쓰지 않고 알린다 — 연 뒤 들인 다른 창의 변경은 병합이 「이 창이 고쳤다」로 본다.
+  기다림(await) 뒤에는 다시 들이고 다시 확인한다 — 그사이 지워진 접수를 되살리지 않게.
+- **읽는 자리에서 id를 저장소에 쓰지 않는다.** ID 없는 옛 접수는 `_giveMemoryIds()`가 메모리에서만 무작위 id를 붙이고(`_memoryOnlyIds`), 그 id는 이 창의 다음 저장과 함께 들어간다.
+  그 전에 저장소가 바뀌었으면 `_writeStoredLogs`는 합치지 않고 `'legacy'`로 거부한 뒤 다시 읽는다 — ID 없는 기록은 저쪽 기록과 짝을 지을 수 없어 합치면 두 건이 된다.
+  내용 해시 id는 쓰지 않는다 — 같은 백업을 복원한 다른 PC 사본이 같은 id를 받아 클라우드 한 문서에 겹쳐 쓴다.
+- 클라우드 병합 캐시(`_cacheMergedLogs`)는 옛 접수가 있어도 쓴다 — 메모리에서만 붙인 id만 빼고. 건너뛰면 서버 삭제를 확인한 접수가 저장소에 남아 오프라인 재읽기(삭제 보류)에서 되살아나 다시 올라간다.
+- 클라우드에 올리는 경로는 `_withoutMemoryOnlyIds()`를 거친다 — 로컬에 써지기 전의 id가 먼저 올라가면 다음에 읽는 창이 같은 접수에 다른 id를 붙인다.
+- JSON 「추가」(`mergeJSONDataDetailed`)는 이미 있는 id(`String` 비교)를 불러오지 않는다 — 내용이 같으면 건너뛰고, 다르면 지금 것을 두고 건수·접수번호로 알린다.
+  새 id 사본으로 더하지 않는다: 사본은 원본과 같은 접수번호·그룹·묶음이라 그룹 수정·흙토람 결과 연동이 원본을 바꾸고, 같은 백업을 다시 추가할 때마다 는다.
+- 기다린 뒤(await) 클라우드에 올리면 시작할 때의 연도를 넘긴다(`firebaseSaveRecords(logs, year)`) — 그사이 연도를 바꿀 수 있다.
+
 ### Shared Modules (src/shared/)
 
 | 모듈                       | 역할                                           |

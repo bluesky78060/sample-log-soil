@@ -58,7 +58,7 @@ function createManager(logs = []) {
     m.sampleLogs = logs
     m.log = () => {}
     m.showToast = vi.fn()
-    m.saveLogs = vi.fn()
+    m.saveLogs = vi.fn(function () { this._lastWriteFailure = null })   // 저장 성공 (commitLogChange 계약)
     m.filterAndRenderLogs = vi.fn()
     m.switchView = vi.fn()
     m.showRegistrationResult = vi.fn()

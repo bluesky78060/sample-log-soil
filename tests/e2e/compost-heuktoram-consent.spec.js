@@ -26,7 +26,7 @@ test.describe('퇴비 흙토람 선택 동의 라디오 (SLS-1-309)', () => {
             const m = window.compostManager
             m.selectedYear = year
             m.sampleLogs = []
-            m.saveLogs = () => {}
+            m.saveLogs = () => { m._lastWriteFailure = null; }; // 저장 성공을 알린다 (commitLogChange 계약)
             m.showToast = () => {}
             m.switchView = () => {}
             m.showRegistrationResult = () => {}

@@ -10,6 +10,7 @@ import './shared/storage-manager.js';
 import './shared/sanitize.js';
 import './shared/theme.js';
 import './shared/cache-manager.js';
+import './shared/sync-utils.js'; // 전체 동기화의 병합 — 없으면 로컬을 클라우드 값으로 통째 덮는다 (SLS-1-325)
 import './shared/main-init.js';
 
 // 새로워진 내용 팝업 (SLS-1-218) — 생성물을 먼저 올린 뒤 팝업 모듈이 읽는다.

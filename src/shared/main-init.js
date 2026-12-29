@@ -162,12 +162,16 @@ async function syncAllData() {
                                 try { local = JSON.parse(localStorage.getItem(storageKey) || '[]'); }
                                 catch { local = []; }
                                 if (!Array.isArray(local)) local = [];
+                                // ID 없는 옛 접수는 병합이 접수번호로 짝지어 같은 번호끼리 하나로 뭉갠다 — 먼저 id를 붙인다(아래에서 함께 쓴다)
+                                local.forEach(l => {
+                                    if (l && typeof l === 'object' && (l.id === undefined || l.id === null || l.id === '')) l.id = crypto.randomUUID();
+                                });
                                 const merged = window.SyncUtils.mergeCloudData
                                     ? window.SyncUtils.mergeCloudData(local, cloudData, { fromCache })
                                     : { data: window.SyncUtils.smartMerge(local, cloudData, { allowDeletions: !fromCache }).data };
                                 return merged.data;
                             })()
-                            : cloudData;
+                            : (() => { throw new Error('SyncUtils 없음 — 로컬을 클라우드 값으로 덮지 않는다'); })();
                         // 병합 결과를 localStorage에 저장
                         localStorage.setItem(storageKey, JSON.stringify(localData));
                         totalLoaded += localData.length;

@@ -41,7 +41,7 @@ function createManager(log) {
     m._caLogId = log.id
     m.log = () => {}
     m.showToast = vi.fn()
-    m.saveLogs = vi.fn()
+    m.saveLogs = vi.fn(function () { this._lastWriteFailure = null })   // 저장 성공 (commitLogChange 계약)
     m.filterAndRenderLogs = vi.fn()
     m.updateRecordCount = vi.fn()
     m.saveAllCompostTestResults = vi.fn()
@@ -125,5 +125,29 @@ describe('자동 판정 제거 — 판정은 검사자가 직접 (SLS-1-202)', (
         const ok = document.createElement('td')
         m.checkCompostFieldStatus({ key: 'moisture', standard: '70 이하' }, '50', ok)
         expect(ok.textContent).toBe('✓')
+    })
+})
+
+describe('접수 대장을 못 쓰면 검정결과도 대장과 어긋나지 않는다 (SLS-1-325)', () => {
+    const failingSave = function () { this._lastWriteFailure = { ok: false, reason: 'conflict', conflicts: [] } }
+
+    it('분석 저장: 대장 쓰기가 거부되면 검정결과 저장소에 쓰지 않고 창을 남긴다', () => {
+        setupDom({ judgment: 'pass', moisture: '50', maturity: '부숙중기' })
+        const m = createManager(compostLog())
+        m.saveLogs = vi.fn(failingSave)
+        m.saveCompostAnalysis()
+        expect(m.saveAllCompostTestResults).not.toHaveBeenCalled()
+        expect(m.sampleLogs[0].testResult).toBeUndefined()
+        expect(m._caLogId).toBe('c1')
+    })
+
+    it('판정 토글: 대장 쓰기가 거부되면 검정결과를 대장이 지금 가진(다른 창의) 판정으로 맞춘다', () => {
+        const m = createManager(compostLog({ testResult: '' }))
+        m.saveLogs = vi.fn(failingSave)
+        m.syncJudgmentToResults = vi.fn(() => true)
+        // 되돌린 뒤 다른 창의 값을 들인 상태를 흉내 낸다
+        m.absorbStoredLogs = vi.fn(function () { this.sampleLogs[0].testResult = 'fail'; return true })
+        m.toggleTestResult('c1')
+        expect(m.syncJudgmentToResults.mock.calls.at(-1)).toEqual(['c1', 'fail'])
     })
 })

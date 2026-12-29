@@ -226,7 +226,7 @@ test.describe('그룹 수정 — 묶음 복원·변경 (SLS-1-312)', () => {
         await expect(page.locator('.parcel-card')).toHaveCount(2);
         await page.click('#navSubmitBtn');
         await expect.poll(async () => (await savedLogs(page)).map((l) => `${l.id}:${l.rn}:${l.b}`).join(','), { timeout: 15000 })
-            .toBe('b:5:X,c:6:X');
+            .toBe('b:6:X,c:7:X'); // 남은 필지는 자기 번호를 유지한다 (SLS-1-332)
     });
 
     test('🚨 기존 지번을 모두 지우고 새 지번만 남겨도 옛 id(=검정결과 키)를 넘겨받지 않는다', async ({ page }) => {
@@ -248,9 +248,9 @@ test.describe('그룹 수정 — 묶음 복원·변경 (SLS-1-312)', () => {
         await page.locator('.btn-remove-parcel').nth(0).click();
         await expect(page.locator('.parcel-card')).toHaveCount(2);
         await page.click('#navSubmitBtn');
-        // 저장 전에도 번호는 5,6이다 — 수정 저장(비동기, SLS-1-314)이 끝난 뒤에 읽는다
+        // 새 필지는 지운 번호를 다시 쓰지 않는다(SLS-1-332) — 수정 저장(비동기, SLS-1-314)이 끝난 뒤에 읽는다
         await expect.poll(async () => page.evaluate(() => !(/** @type {any} */ (window).soilManager.editingGroupId)), { timeout: 15000 }).toBe(true);
-        await expect.poll(async () => (await savedLogs(page)).map((l) => l.rn).join(','), { timeout: 15000 }).toBe('5,6');
+        await expect.poll(async () => (await savedLogs(page)).map((l) => l.rn).join(','), { timeout: 15000 }).toBe('7,8');
         const ids = (await savedLogs(page)).map((l) => l.id);
         expect(ids).not.toContain('a');
         expect(ids).not.toContain('b');

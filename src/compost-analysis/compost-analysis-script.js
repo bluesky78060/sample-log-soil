@@ -45,6 +45,8 @@
             this.selectedIds = [];
             this.logs = [];
             this.results = {};
+            // 아직 두 저장소에 다 못 쓴 칸 {행키: {필드: 값}} — 저장은 이것만 최신 저장본에 얹는다 (SLS-1-331)
+            this.dirty = {};
             this.rows = [];
             // 체크 상태는 DOM이 아니라 여기 둔다 — 결과 가져오기 저장이 render()로 체크박스를 새로 만들면
             // 선택이 사라지고, 내보내기가 「체크 없음 = 전체」로 읽어 제외했던 행까지 나간다 (SLS-1-309)
@@ -108,8 +110,7 @@
                     const row = this.rows.find(r => r.key === rowKey);
                     // 🚨 비해당 항목은 저장소에 넣지 않는다 (붙여넣기와 동일 계약)
                     if (!row || !this.applies(field, row.log)) return;
-                    if (!this.results[rowKey]) this.results[rowKey] = {};
-                    this.results[rowKey][field] = value;
+                    this.setResult(rowKey, field, value);
                 },
                 // 퇴비에 하위필지 개념이 없다 — no-op
                 syncToSiblings: () => {},
@@ -143,7 +144,35 @@
         loadData() {
             this.logs = this.loadSampleLogs(this.year);
             this.results = window.CompostResultsStore.load(this.year);
+            this.loadedRaw = this.storedRaw();
+            this.applyDirtyTo(this.results);
             this.buildRows();
+            // 결과에 없는 함수율·부숙도는 대장 값을 메모리로만 채운다 — 화면·내보내기·가져오기 충돌 검사가 함께 쓴다
+            for (const { key, log } of this.rows) {
+                for (const f of ['moisture', 'maturity']) {
+                    if (log[f] && this.results[key]?.[f] == null && this.applies(f, log)) {
+                        (this.results[key] ||= {})[f] = log[f];
+                    }
+                }
+            }
+        }
+
+        storedRaw() {
+            return JSON.stringify([`compostSampleLogs_${this.year}`, `compostTestResults_${this.year}`]
+                .map(k => localStorage.getItem(k)));
+        }
+
+        applyDirtyTo(results) {
+            for (const [key, fields] of Object.entries(this.dirty)) results[key] = { ...results[key], ...fields };
+        }
+
+        /** 다른 창이 바꿨으면 다시 읽는다. 셀에 입력 중이면 그 셀을 떠난 뒤로 미룬다 */
+        reloadIfChanged() {
+            if (this.storedRaw() === this.loadedRaw) return;
+            this.reloadAfterEdit = !!document.activeElement?.closest?.('.editable-cell');
+            if (this.reloadAfterEdit) return;
+            this.loadData();
+            this.render();
         }
 
         loadSampleLogs(year) {
@@ -326,11 +355,17 @@
 
         // ===== 편집 =====
 
+        /** 모든 입력 경로가 여기를 거친다 — dirty에 없으면 저장되지 않는다 */
+        setResult(rowKey, field, value) {
+            (this.results[rowKey] ||= {})[field] = value;
+            (this.dirty[rowKey] ||= {})[field] = value;
+        }
+
         handleCellEdit(rowKey, field, value) {
             const v = String(value ?? '').slice(0, MAX_CELL_LEN).trim();
-            if (!this.results[rowKey]) this.results[rowKey] = {};
-            if (this.results[rowKey][field] === v) return;
-            this.results[rowKey][field] = v;
+            // 못 쓴 칸은 같은 값이어도 다시 쓴다
+            if (String(this.results[rowKey]?.[field] ?? '') === v && this.dirty[rowKey]?.[field] === undefined) return;
+            this.setResult(rowKey, field, v);
             this.validateCellByKey(rowKey, field);
             this.save();
         }
@@ -455,8 +490,7 @@
                     if (!this.applies(field, row.log)) { skipped++; continue; }
 
                     const value = cols[ci].trim().slice(0, MAX_CELL_LEN);
-                    if (!this.results[row.key]) this.results[row.key] = {};
-                    this.results[row.key][field] = value;
+                    this.setResult(row.key, field, value);
                     this.paintCell(targetRow, targetCol, field, value, row.log);
                     applied++;
                 }
@@ -516,10 +550,7 @@
                 window.showToast?.('적용할 행을 먼저 선택해 주세요.', 'warning');
                 return;
             }
-            keys.forEach(k => {
-                if (!this.results[k]) this.results[k] = {};
-                this.results[k].testDate = value;
-            });
+            keys.forEach(k => this.setResult(k, 'testDate', value));
             if (!this.save()) return;
             window.showToast?.(
                 value ? `${keys.length}건에 검사일자를 적용했습니다.` : `${keys.length}건의 검사일자를 지웠습니다.`,
@@ -538,13 +569,20 @@
          *    덮어쓰면 모달·목록에서 내린 판정이 지워진다.
          */
         save() {
+            // 최신 저장본을 this.results에 들이지는 않는다 — 화면은 옛 값이라 다음 blur가 옛 값을 되쓴다 (SLS-1-331)
+            const fresh = window.CompostResultsStore.load(this.year);
+            const upToDate = this.storedRaw() === this.loadedRaw;
+            this.applyDirtyTo(fresh);
             // 결과를 못 썼으면 대장도 바꾸지 않는다 — 대장의 함수율·부숙도만 바뀌고 결과는 옛 값으로 어긋난다 (SLS-1-326)
-            if (!window.CompostResultsStore.save(this.year, this.results)) {
+            if (!window.CompostResultsStore.save(this.year, fresh)) {
                 window.showToast?.('저장 공간이 부족해 검정결과가 저장되지 않았습니다.', 'error');
                 return false;
             }
             const okLogs = this.writeBackToLogs();
-            if (!okLogs) {
+            if (upToDate) this.loadedRaw = this.storedRaw();
+            if (okLogs) {
+                this.dirty = {};
+            } else {
                 window.showToast?.('검정결과는 저장됐으나 접수 대장 반영에 실패했습니다.', 'error');
             }
             return okLogs;
@@ -572,11 +610,9 @@
             if (!Array.isArray(fresh)) return false;
 
             let changed = false;
-            for (const row of this.rows) {
-                const r = this.results[row.key];
-                if (!r) continue;
+            for (const [key, r] of Object.entries(this.dirty)) {
                 // 다른 창에서 삭제됐으면 되살리지 않는다 — 없으면 건너뛴다
-                const src = fresh.find(l => String(l.id) === row.key);
+                const src = fresh.find(l => String(l.id) === key);
                 if (!src) continue;
                 if (r.moisture !== undefined && src.moisture !== r.moisture) {
                     src.moisture = r.moisture; changed = true;
@@ -671,6 +707,13 @@
             });
 
             document.addEventListener('paste', (e) => this.handlePaste(e));
+
+            // focus는 storage 이벤트가 안 오는 Electron file:// 폴백 (접수 화면과 같다)
+            window.addEventListener('storage', () => this.reloadIfChanged());
+            window.addEventListener('focus', () => this.reloadIfChanged());
+            this.tableBody?.addEventListener('focusout', () => setTimeout(() => {
+                if (this.reloadAfterEdit) this.reloadIfChanged();
+            }));
 
             document.getElementById('applyBulkBtn')?.addEventListener('click', () => {
                 this.applyBulkTestDate(this.bulkTestDate?.value || '');

@@ -351,7 +351,7 @@ class CompostSampleManager extends window.BaseSampleManager {
         inputMoisture.type = 'text';
         inputMoisture.className = 'moisture-input';
         inputMoisture.dataset.id = logItem.id;
-        inputMoisture.value = logItem.moisture || '';
+        inputMoisture.defaultValue = logItem.moisture || '';   // blur가 「고쳤는지」를 이 값과 견준다
         inputMoisture.placeholder = '%';
         inputMoisture.maxLength = 10;
         tdMoisture.appendChild(inputMoisture);
@@ -1224,12 +1224,18 @@ class CompostSampleManager extends window.BaseSampleManager {
             }
         });
 
+        // 안 고친 칸은 쓰지 않는다 — 다시 그릴 때 나는 blur가 다른 창의 새 값을 옛 값으로 되쓴다 (SLS-1-331)
+        const commitMoisture = (input) => {
+            if (input.value === input.defaultValue) return;
+            input.defaultValue = input.value;
+            this.updateMoisture(input.dataset.id, input.value);
+        };
+
         // 함수율 입력 변경 이벤트 (blur 시 저장)
         this.tableBody.addEventListener('blur', (e) => {
             const moistureInput = e.target.closest('.moisture-input');
             if (moistureInput) {
-                const id = moistureInput.dataset.id;
-                this.updateMoisture(id, moistureInput.value);
+                commitMoisture(moistureInput);
                 return;
             }
         }, true); // capture phase for blur event
@@ -1239,8 +1245,7 @@ class CompostSampleManager extends window.BaseSampleManager {
             if (e.key === 'Enter') {
                 const moistureInput = e.target.closest('.moisture-input');
                 if (moistureInput) {
-                    const id = moistureInput.dataset.id;
-                    this.updateMoisture(id, moistureInput.value);
+                    commitMoisture(moistureInput);
                     moistureInput.blur();
                     return;
                 }
@@ -1585,24 +1590,45 @@ class CompostSampleManager extends window.BaseSampleManager {
     // ========================================
 
     updateMaturity(id, value) {
-        const logItem = this.sampleLogs.find(l => String(l.id) === id);
-        if (logItem) {
-            const change = this.beginLogChange();
-            logItem.maturity = value;
-            logItem.updatedAt = new Date().toISOString();
-            if (!this.commitLogChange(change)) return;
-            this.log('부숙도 업데이트:', id, value);
-        }
+        if (this._updateInlineResult(id, 'maturity', value)) this.log('부숙도 업데이트:', id, value);
     }
 
     updateMoisture(id, value) {
+        if (this._updateInlineResult(id, 'moisture', value)) this.log('함수율 업데이트:', id, value);
+    }
+
+    /** 대장을 고치고, 검정결과에 그 항목이 있으면(빈 값이어도) 같이 맞춘다 (SLS-1-331) */
+    _updateInlineResult(id, field, value) {
         const logItem = this.sampleLogs.find(l => String(l.id) === id);
-        if (logItem) {
-            const change = this.beginLogChange();
-            logItem.moisture = value;
-            logItem.updatedAt = new Date().toISOString();
-            if (!this.commitLogChange(change)) return;
-            this.log('함수율 업데이트:', id, value);
+        if (!logItem) return false;
+
+        // 결과를 먼저 쓴다 — 못 쓰면 대장도 바꾸지 않는다 (SLS-1-326)
+        const all = this.loadAllCompostTestResults();
+        const prev = all[id];
+        const next = prev && field in prev ? { ...prev, [field]: value, updatedAt: new Date().toISOString() } : null;
+        if (next) {
+            all[id] = next;
+            if (!this.saveAllCompostTestResults(all)) {
+                this.showToast('저장 공간이 부족해 변경하지 못했습니다.', 'error');
+                this.filterAndRenderLogs();   // 못 쓴 입력을 화면에 남기지 않는다
+                return false;
+            }
+        }
+
+        const change = this.beginLogChange();
+        logItem[field] = value;
+        logItem.updatedAt = new Date().toISOString();
+        if (this.commitLogChange(change)) return true;
+        if (next) this._revertResult(id, prev, next);
+        return false;
+    }
+
+    /** 대장을 못 썼을 때(안내는 commitLogChange가) 방금 쓴 결과를 되돌린다. 그새 다른 창이 쓴 결과면 두고 알린다 */
+    _revertResult(id, prev, written) {
+        const reverted = window.CompostResultsStore.revertOne(this.selectedYear, id, prev, JSON.stringify(written));
+        this._cachedCompostResults = null;
+        if (reverted !== 'reverted') {
+            this.showToast('분석결과는 저장됐지만 접수 목록에는 반영하지 못했습니다. 결과와 접수 판정을 확인한 뒤 다시 저장해 주세요.', 'warning');
         }
     }
 
@@ -2852,23 +2878,11 @@ class CompostSampleManager extends window.BaseSampleManager {
 
         // 기존 결과 로드
         const existing = this.loadCompostTestResult(logId);
-        if (existing) {
-            document.getElementById('caTestDate').value = existing.testDate || '';
-            for (const field of fields) {
-                const input = document.getElementById(`ca_${field.key}`);
-                if (input) input.value = existing[field.key] || '';
-            }
-        } else {
-            document.getElementById('caTestDate').value = '';
-            // 기존 인라인 함수율/부숙도 값 가져오기
-            for (const field of fields) {
-                const input = document.getElementById(`ca_${field.key}`);
-                if (input) {
-                    if (field.key === 'moisture') input.value = log.moisture || '';
-                    else if (field.key === 'maturity') input.value = log.maturity || '';
-                    else input.value = '';
-                }
-            }
+        document.getElementById('caTestDate').value = existing?.testDate || '';
+        for (const field of fields) {
+            const input = document.getElementById(`ca_${field.key}`);
+            // 결과에 없는 항목(함수율·부숙도)은 대장 값 — 안 그러면 저장할 때 대장 값이 지워진다. ''는 지운 것이라 그대로 둔다 (SLS-1-331)
+            if (input) input.value = (existing?.[field.key] ?? log[field.key]) || '';
         }
 
         // SLS-1-203: 판정 시드는 분기 밖에서 한 번 정한다.
@@ -2883,6 +2897,7 @@ class CompostSampleManager extends window.BaseSampleManager {
         const radio = document.querySelector(`input[name="caJudgment"][value="${judgment}"]`)
             || document.querySelector('input[name="caJudgment"][value=""]');
         if (radio) radio.checked = true;
+        this._caOpened = this._readAnalysisForm();
 
         modal.classList.remove('hidden');
         setTimeout(() => {
@@ -3024,6 +3039,18 @@ class CompostSampleManager extends window.BaseSampleManager {
         statusEl.appendChild(span);
     }
 
+    _readAnalysisForm() {
+        const form = {
+            testDate: document.getElementById('caTestDate')?.value || '',
+            judgment: document.querySelector('input[name="caJudgment"]:checked')?.value || '',
+        };
+        for (const key of window.CompostFields.RESULT_FIELDS) {
+            const input = document.getElementById(`ca_${key}`);
+            if (input) form[key] = input.value.trim();
+        }
+        return form;
+    }
+
     saveCompostAnalysis() {
         const logId = this._caLogId;
         if (!logId) return;
@@ -3034,17 +3061,23 @@ class CompostSampleManager extends window.BaseSampleManager {
         const fields = this.getFieldsForSample(log.sampleType || '가축분퇴비', log.animalType || '');
         const allResults = this.loadAllCompostTestResults();
 
+        const prev = allResults[logId];
+
+        // 창을 연 뒤 고친 칸만 쓴다 — 안 고친 칸은 그새 격자가 쓴 값을 따른다 (SLS-1-331)
+        const form = this._readAnalysisForm();
+        const pick = (key, current) => (form[key] !== this._caOpened?.[key] ? form[key] : current ?? '');
         const result = {
+            ...prev,
             id: logId,
-            testDate: document.getElementById('caTestDate')?.value || '',
-            judgment: document.querySelector('input[name="caJudgment"]:checked')?.value || '',
+            testDate: pick('testDate', prev?.testDate),
+            judgment: pick('judgment', prev?.judgment ?? log.testResult),
             animalType: log.animalType || '',
             updatedAt: new Date().toISOString()
         };
 
-        for (const field of fields) {
-            const input = document.getElementById(`ca_${field.key}`);
-            if (input) result[field.key] = input.value.trim();
+        for (const key of window.CompostFields.RESULT_FIELDS) {
+            if (fields.some(f => f.key === key)) result[key] = pick(key, prev?.[key] ?? log[key]);
+            else delete result[key];   // 시료종류·축종에 해당하지 않는 옛 항목은 남기지 않는다
         }
 
         // SLS-1-202: 판정은 검사자가 직접 한다. 이전에는 judgment가 비어 있으면
@@ -3053,7 +3086,6 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 항목별 기준 초과 표시(checkCompostFieldStatus)는 참고용으로 유지된다.
 
         // 결과를 먼저 쓴다 — 못 쓰면 대장도 건드리지 않고 창과 입력을 남긴다 (SLS-1-326)
-        const prev = allResults[logId];
         allResults[logId] = result;
         if (!this.saveAllCompostTestResults(allResults)) {
             this.showToast('저장 공간이 부족해 분석결과를 저장하지 못했습니다. 입력은 그대로 두었습니다. 오래된 연도의 데이터를 정리한 뒤 다시 저장해 주세요.', 'error');
@@ -3067,12 +3099,7 @@ class CompostSampleManager extends window.BaseSampleManager {
         log.maturity = result.maturity ?? '';
         log.testResult = result.judgment || '';
         if (!this.commitLogChange(change)) {
-            // 대장을 못 썼다(안내는 commitLogChange가) — 결과만 남으면 대장 판정과 계속 어긋난다. 그새 다른 창이 쓴 결과면 두고 알린다
-            const reverted = window.CompostResultsStore.revertOne(this.selectedYear, logId, prev, JSON.stringify(result));
-            this._cachedCompostResults = null;
-            if (reverted !== 'reverted') {
-                this.showToast('분석결과는 저장됐지만 접수 목록에는 반영하지 못했습니다. 결과와 접수 판정을 확인한 뒤 다시 저장해 주세요.', 'warning');
-            }
+            this._revertResult(logId, prev, result);   // 결과만 남으면 대장 판정과 계속 어긋난다
             return;
         }
 

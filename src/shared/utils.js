@@ -812,10 +812,10 @@ async function saveJSON(options) {
 }
 
 /**
- * JSON 데이터 병합 (ID 기반 중복 제거 지원)
+ * JSON 데이터 병합 — 이미 있는 id는 더하지 않는다
  * @param {Array} currentData - 현재 데이터
  * @param {Array} loadedData - 불러온 데이터
- * @param {boolean} deduplicateById - ID 기반 중복 제거 여부
+ * @param {boolean} deduplicateById - 참이면 불러온 것을 앞에, 아니면 뒤에 둔다 (같은 id는 어느 쪽이든 더하지 않는다)
  * @returns {Array} 병합된 데이터
  */
 function mergeJSONData(currentData, loadedData, deduplicateById) {
@@ -823,63 +823,45 @@ function mergeJSONData(currentData, loadedData, deduplicateById) {
 }
 
 /**
- * mergeJSONData + 새 id를 준 건수.
- * 같은 id인데 업무 값이 다르면 다른 접수로 보고 새 id를 준다 — 중복 제거로 버리거나,
- * 같은 id 두 건으로 남겨 클라우드 한 문서에 겹쳐 쓰지 않게 (SLS-1-325, ID 없는 옛 접수는 내용으로 id를 받는다).
- * 같은 id에 업무 값도 같으면 예전처럼: 중복 제거면 버리고, 아니면 새 id로 더한다.
- * @returns {{data: Array, renamed: number}}
+ * mergeJSONData + 건너뛴 내역.
+ * 이미 있는 id(`String` 비교)는 불러오지 않는다 — 업무 값이 같으면 중복이고, 다르면 지금 것을 두고 알린다(conflicts).
+ * ⚠️ 내용이 다른 건을 새 id 사본으로 더하지 않는다 (SLS-1-325). 사본은 원본과 같은 접수번호·그룹·묶음으로 들어와
+ *    그룹 수정·흙토람 결과 연동이 원본을 바꾸고, 같은 백업을 다시 추가할 때마다 늘어난다.
+ * ID 없는 건은 예전처럼 매번 더한다(견줄 id가 없다).
+ * @returns {{data: Array, added: number, same: number, conflicts: Array}} conflicts = 내용이 달라 불러오지 않은 건
  */
 function mergeJSONDataDetailed(currentData, loadedData, deduplicateById) {
     const hasId = (x) => x && x.id !== undefined && x.id !== null && x.id !== '';
     const body = (x) => (window.BaseSampleManager ? window.BaseSampleManager._body(x) : JSON.stringify({ ...x, id: undefined }));
     const byId = new Map(currentData.filter(hasId).map(x => [String(x.id), x]));
     const added = [];
-    const separated = new Set();
-    let renamed = 0;
+    const conflicts = [];
+    let same = 0;
     for (const item of loadedData) {
         const prev = hasId(item) ? byId.get(String(item.id)) : undefined;
         if (!prev) {
             if (hasId(item)) byId.set(String(item.id), item);
             added.push(item && typeof item === 'object' ? { ...item } : item);
-            continue;
+        } else if (body(prev) === body(item)) {
+            same++;
+        } else {
+            conflicts.push(item);
         }
-        const same = body(prev) === body(item);
-        if (deduplicateById && same) continue;
-        const copy = { ...item, id: generateUUID() };
-        added.push(copy);
-        separated.add(copy);
-        if (!same) renamed++;
     }
-    detachRelations(currentData, added, separated);
-    return { data: deduplicateById ? [...added, ...currentData] : [...currentData, ...added], renamed };
+    return { data: deduplicateById ? [...added, ...currentData] : [...currentData, ...added], added: added.length, same, conflicts };
 }
 
-/** 레코드끼리 묶는 칸 — 토양 그룹(필지 묶음)·채취 묶음, 퇴비 액비 함께 접수 */
-const JSON_RELATION_KEYS = ['groupId', 'sampleBundleId', 'pairId'];
-
-/**
- * 새 id로 떼어 낸 사본이 기존 그룹·묶음에 남지 않게 한다 (제자리).
- * 남으면 원본을 고칠 때 사본까지 한 그룹으로 열려, 사본의 값으로 원본이 바뀐다.
- * 사본이 든 가져온 묶음은 통째로 새 값을 받는다 — 가져온 것끼리는 그대로 묶인다.
- */
-function detachRelations(currentData, added, separated) {
-    if (separated.size === 0) return;
-    for (const k of JSON_RELATION_KEYS) {
-        const existing = new Set(currentData.map(x => x && x[k]).filter(v => typeof v === 'string' && v !== ''));
-        const remap = new Map();
-        for (const x of separated) {
-            const v = x[k];
-            if (existing.has(v) && !remap.has(v)) remap.set(v, generateUUID());
-        }
-        if (remap.size === 0) continue;
-        for (const x of added) if (remap.has(x[k])) x[k] = remap.get(x[k]);
+/** 불러오기 안내 — 실제로 더한 건수만 세고, 건너뛴 건은 따로 알린다 */
+function loadedToastText({ added, same = 0, conflicts = [] }) {
+    let text = `${added}건의 데이터를 불러왔습니다.`;
+    if (same > 0) text += ` 이미 있는 ${same}건은 건너뛰었습니다.`;
+    if (conflicts.length > 0) {
+        const SHOWN = 10;
+        const numbers = conflicts.slice(0, SHOWN).map(x => String(x?.receptionNumber ?? '').trim() || '번호 없음').join(', ');
+        const more = conflicts.length > SHOWN ? ` 외 ${conflicts.length - SHOWN}건` : '';
+        text += ` ${conflicts.length}건은 같은 접수가 이미 있고 내용이 달라 불러오지 않았습니다(접수번호 ${numbers}${more}).`;
     }
-}
-
-/** 불러오기 안내 — 새 id를 준 건이 있으면 함께 알린다 */
-function loadedToastText(count, renamed) {
-    const base = `${count}건의 데이터를 불러왔습니다.`;
-    return renamed > 0 ? `${base} 이미 있는 접수와 ID가 같은데 내용이 다른 ${renamed}건은 새 접수로 더했으니 중복인지 확인해 주세요.` : base;
+    return text;
 }
 
 /**
@@ -909,11 +891,10 @@ function setupJSONLoadHandler(options) {
 
             if (Array.isArray(loadedData)) {
                 const currentData = getData();
-                let renamed = 0;
+                let loaded = { added: loadedData.length };
                 if (currentData.length > 0 && confirm(`${loadedData.length}건의 데이터를 불러옵니다. 기존 데이터에 추가하시겠습니까?\n\n(취소 선택 시 기존 데이터를 대체합니다)`)) {
-                    const merged = mergeJSONDataDetailed(currentData, loadedData, deduplicateById);
-                    renamed = merged.renamed;
-                    setData(merged.data);
+                    loaded = mergeJSONDataDetailed(currentData, loadedData, deduplicateById);
+                    setData(loaded.data);
                 } else {
                     setData(loadedData, currentData.length > 0 ? { replace: true } : {});
                 }
@@ -924,7 +905,7 @@ function setupJSONLoadHandler(options) {
                     return;
                 }
                 renderData();
-                if (showToast) showToast(loadedToastText(loadedData.length, renamed), renamed > 0 ? 'warning' : 'success');
+                if (showToast) showToast(loadedToastText(loaded), loaded.conflicts?.length > 0 ? 'warning' : 'success');
             } else {
                 if (showToast) showToast('파일 형식이 올바르지 않습니다.', 'error');
             }
@@ -964,11 +945,10 @@ function setupElectronLoadHandler(options) {
 
             if (Array.isArray(loadedData)) {
                 const currentData = getData();
-                let renamed = 0;
+                let loaded = { added: loadedData.length };
                 if (currentData.length > 0 && confirm(`${loadedData.length}건의 데이터를 불러옵니다. 기존 데이터에 추가하시겠습니까?\n\n(취소 선택 시 기존 데이터를 대체합니다)`)) {
-                    const merged = mergeJSONDataDetailed(currentData, loadedData, deduplicateById);
-                    renamed = merged.renamed;
-                    setData(merged.data);
+                    loaded = mergeJSONDataDetailed(currentData, loadedData, deduplicateById);
+                    setData(loaded.data);
                 } else {
                     setData(loadedData, currentData.length > 0 ? { replace: true } : {});
                 }
@@ -978,7 +958,7 @@ function setupElectronLoadHandler(options) {
                     return;
                 }
                 renderData();
-                if (showToast) showToast(loadedToastText(loadedData.length, renamed), renamed > 0 ? 'warning' : 'success');
+                if (showToast) showToast(loadedToastText(loaded), loaded.conflicts?.length > 0 ? 'warning' : 'success');
             } else {
                 if (showToast) showToast('파일 형식이 올바르지 않습니다.', 'error');
             }

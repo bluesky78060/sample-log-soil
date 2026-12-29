@@ -212,7 +212,7 @@ test.describe('다른 창 변경 감지 (SLS-1-206)', () => {
 
         expect(r.toasts).toHaveLength(1);              // 조용히 무반응이면 안 된다
         expect(r.toasts[0].type).toBe('error');
-        expect(r.toasts[0].msg).toContain('삭제된 항목');
+        expect(r.toasts[0].msg).toContain('다른 창에서 삭제했거나');   // 삭제로 단정하지 않는다 — ID 없는 옛 대장을 다시 읽은 경우도 같은 자리다 (SLS-1-325)
         expect(r.editingId).toBeNull();                // 편집 상태에 갇히지 않는다
     });
 

@@ -95,20 +95,18 @@ test.describe('B4 — 수정 중 JSON 병합', () => {
         expect(await editState(page)).toMatchObject({ log: null, group: null, btn: false });
     });
 
-    test('자료형만 다른 같은 id(1 과 "1")로 내용이 다른 기록을 가져오면 새 id로 들어와 수정과 겹치지 않는다', async ({ page }) => {
-        // SLS-1-325: 같은 id에 내용이 다르면 가져오기가 새 id를 준다(클라우드 문서는 String(id)라 1 과 "1"이 한 문서다)
+    test('자료형만 다른 같은 id(1 과 "1")로 내용이 다른 기록을 가져오면 불러오지 않는다 — 수정은 그대로 이어진다', async ({ page }) => {
+        // SLS-1-325: 같은 id(클라우드 문서는 String(id)라 1 과 "1"이 한 문서다)에 내용이 다르면 지금 것을 두고 그 건은 불러오지 않는다
         await openSoil(page, [rec('1', '5')]);
         await page.locator('#logTableBody tr[data-id="1"] .btn-edit').first().click();
         await page.fill('#phoneNumber', '010-1111-3333');
         await importJson(page, [rec(1, '40', { groupId: 'G-other', phoneNumber: '010-9999-0000' })]);
-        await expect.poll(async () => (await stored(page)).length).toBe(2);
-        const imported = (await stored(page)).find((r) => r[2] === '40');
-        expect(imported[0]).not.toBe('1');
-        expect(imported[3]).toBe('010-9999-0000');
+        await expect(page.locator('.toast', { hasText: '불러오지 않았습니다(접수번호 40)' }).first()).toBeVisible();
+        expect((await stored(page)).map((r) => r[2])).toEqual(['5']);
         expect(await editState(page)).toMatchObject({ log: '1', btn: true });
         await page.click('#navSubmitBtn');
         await expect.poll(async () => (await stored(page)).find((r) => r[0] === '1')?.[3]).toBe('010-1111-3333');
-        expect((await stored(page)).find((r) => r[2] === '40')?.[3]).toBe('010-9999-0000');
+        expect((await stored(page)).map((r) => r[2])).toEqual(['5']);
     });
 });
 

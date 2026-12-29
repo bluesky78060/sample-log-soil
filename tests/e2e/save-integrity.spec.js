@@ -463,75 +463,224 @@ test.describe('수정 폼 — 결과를 옮기는 사이 다른 창이 지운 �
     });
 });
 
-test.describe('JSON 「추가」 — 같은 ID인데 내용이 다른 접수를 버리거나 겹쳐 쓰지 않는다', () => {
-    test('토양(중복 제거): 같은 ID·다른 내용은 새 접수로 더하고 알린다, 같은 내용은 버린다', async ({ page }) => {
+test.describe('JSON 「추가」 — 이미 있는 ID는 불러오지 않는다 (사본을 만들지 않는다)', () => {
+    test('토양: 같은 ID·다른 내용은 불러오지 않고 건수와 접수번호를 알린다, 같은 내용은 건너뛴다', async ({ page }) => {
         await openSoil(page, [soilRow('s1', '1'), soilRow('s2', '2')]);
         const [s1, s2] = await soilStored(page);
-        await loadJsonReplacing(page, [{ ...s1, name: '다른대장(가명)' }, s2]);
-        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
+        await loadJsonReplacing(page, [{ ...s1, name: '다른대장(가명)' }, s2, soilRow('s3', '3')]);
+        const toast = page.locator('.toast', { hasText: '불러오지 않았습니다' }).first();
+        await expect(toast).toContainText('1건의 데이터를 불러왔습니다.');
+        await expect(toast).toContainText('1건은 같은 접수가 이미 있고 내용이 달라 불러오지 않았습니다(접수번호 1)');
         const rows = await soilStored(page);
-        expect(rows).toHaveLength(3);
-        expect(new Set(rows.map((l) => l.id)).size).toBe(3);
-        expect(rows.filter((l) => l.receptionNumber === '1').map((l) => l.name).sort()).toEqual([s1.name, '다른대장(가명)'].sort());
+        expect(rows.map((l) => l.id).sort()).toEqual(['s1', 's2', 's3']);
+        expect(rows.find((l) => l.id === 's1').name).toBe(s1.name);
     });
 
-    test('퇴비(중복 제거 없음): 같은 ID 두 건으로 남기지 않는다', async ({ page }) => {
+    test('퇴비: 같은 ID·다른 내용은 불러오지 않는다 — 같은 ID 두 건도, 새 ID 사본도 생기지 않는다', async ({ page }) => {
         await stale(page);
         await openCompost(page, [compostRow(1)]);
         const [c1] = await compostStored(page);
         await loadJsonReplacing(page, [{ ...c1, farmName: '다른대장농장' }]);
-        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
+        await expect(page.locator('.toast', { hasText: '불러오지 않았습니다(접수번호 1)' }).first()).toBeVisible();
         const rows = await compostStored(page);
-        expect(rows).toHaveLength(2);
-        expect(new Set(rows.map((l) => l.id)).size).toBe(2);
+        expect(rows.map((l) => [l.id, l.farmName])).toEqual([['c-1', c1.farmName]]);
     });
-});
 
-test.describe('JSON 「추가」로 새 ID를 받은 사본 — 기존 그룹·묶음에 섞여 원본을 바꾸지 않는다', () => {
-    test('토양: 같은 ID·그룹의 다른 내용을 가져온 뒤 원본을 고쳐 저장해도 원본 성명·번호가 그대로다', async ({ page }) => {
+    test('3차 리뷰 MAJOR 2 — 같은 백업을 두 번 추가해도 늘지 않고, 그룹·묶음 값도 바뀌지 않는다', async ({ page }) => {
+        const rel = { groupId: 'G-x', sampleBundleId: 'B-x' };
+        await openSoil(page, [soilRow('a', '1', rel)]);
+        const [a] = await soilStored(page);
+        const backup = [{ ...a, name: '다른대장(가명)' }, soilRow('n', '2', rel)];
+        await loadJsonReplacing(page, backup);
+        await expect(page.locator('.toast', { hasText: '1건의 데이터를 불러왔습니다.' }).first()).toBeVisible();
+        const once = await soilStored(page);
+        expect(once.map((l) => l.id).sort()).toEqual(['a', 'n']);
+
+        await loadJsonReplacing(page, backup);
+        await expect(page.locator('.toast', { hasText: '0건의 데이터를 불러왔습니다.' }).first()).toBeVisible();
+        const twice = await soilStored(page);
+        expect(twice.map((l) => l.id).sort()).toEqual(['a', 'n']);
+        expect(twice.map((l) => [l.groupId, l.sampleBundleId])).toEqual([['G-x', 'B-x'], ['G-x', 'B-x']]);
+        expect(twice.find((l) => l.id === 'a').name).toBe(a.name);
+    });
+
+    test('퇴비: 같은 백업을 두 번 추가해도 늘지 않는다 (액비 함께 접수 짝 포함)', async ({ page }) => {
+        await stale(page);
+        await openCompost(page, [compostRow(1, { pairId: 'P-1' }), compostRow(2, { pairId: 'P-1' })]);
+        const backup = [...(await compostStored(page)), compostRow(3)];
+        for (const expected of ['1건의 데이터를 불러왔습니다.', '0건의 데이터를 불러왔습니다.']) {
+            await loadJsonReplacing(page, backup);
+            await expect(page.locator('.toast', { hasText: expected }).first()).toBeVisible();
+            const rows = await compostStored(page);
+            expect(rows.map((l) => l.id).sort()).toEqual(['c-1', 'c-2', 'c-3']);
+            expect(rows.filter((l) => l.pairId === 'P-1').map((l) => l.id).sort()).toEqual(['c-1', 'c-2']);
+        }
+    });
+
+    test('토양: 내용 다른 같은 ID를 추가한 뒤 원본을 고쳐 저장하면 원본만 바뀐다 (그룹 수정으로 열리지 않는다)', async ({ page }) => {
         await openSoil(page, [soilRow('s1', '1', { sampleBundleId: 'B-1' }), soilRow('s2', '2', { sampleBundleId: 'B-1' })]);
         const [s1] = await soilStored(page);
         await loadJsonReplacing(page, [{ ...s1, name: '다른대장(가명)' }]);
-        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
-        const copy = (await soilStored(page)).find((l) => l.name === '다른대장(가명)');
-        expect(copy.id).not.toBe('s1');
-        expect(copy.groupId).not.toBe(s1.groupId);
-        expect(copy.sampleBundleId).not.toBe('B-1');
+        await expect(page.locator('.toast', { hasText: '불러오지 않았습니다' }).first()).toBeVisible();
 
         await page.evaluate(() => /** @type {any} */ (window).soilManager.editSample('s1'));
         await page.fill('#note', '이창비고');
         await page.click('#navSubmitBtn');
         await expect(page.locator('.toast', { hasText: '수정' }).first()).toBeVisible();
         const rows = await soilStored(page);
-        const orig = rows.find((l) => l.id === 's1');
-        expect(orig).toMatchObject({ name: s1.name, receptionNumber: '1', note: '이창비고', groupId: s1.groupId, sampleBundleId: 'B-1' });
-        expect(rows.find((l) => l.id === copy.id)).toMatchObject({ name: '다른대장(가명)', note: '' });
-        expect(rows.find((l) => l.id === 's2')).toMatchObject({ sampleBundleId: 'B-1' });
+        expect(rows.map((l) => l.id).sort()).toEqual(['s1', 's2']);
+        expect(rows.find((l) => l.id === 's1')).toMatchObject({ name: s1.name, receptionNumber: '1', note: '이창비고', groupId: s1.groupId, sampleBundleId: 'B-1' });
+        expect(rows.find((l) => l.id === 's2')).toMatchObject({ sampleBundleId: 'B-1', note: '' });
     });
 
-    test('토양: 가져온 그룹끼리는 새 그룹으로 함께 묶인다', async ({ page }) => {
-        const g = { groupId: 'G-x', totalParcels: 2 };
-        await openSoil(page, [soilRow('a1', '1', { ...g, parcelIndex: 1 }), soilRow('a2', '2', { ...g, parcelIndex: 2 })]);
-        const [a1, a2] = await soilStored(page);
-        await loadJsonReplacing(page, [{ ...a1, name: '다른1(가명)' }, { ...a2, name: '다른2(가명)' }]);
-        await expect(page.locator('.toast', { hasText: '내용이 다른 2건' }).first()).toBeVisible();
-        const rows = await soilStored(page);
-        const copies = rows.filter((l) => l.name.startsWith('다른'));
-        expect(copies).toHaveLength(2);
-        expect(copies[0].groupId).toBe(copies[1].groupId);
-        expect(copies[0].groupId).not.toBe('G-x');
-        expect(rows.filter((l) => l.groupId === 'G-x').map((l) => l.id).sort()).toEqual(['a1', 'a2']);
-    });
+    test('3차 리뷰 MAJOR 3 — 내용 다른 같은 ID를 추가한 뒤 흙토람 결과 입력은 원본 행만 바꾼다', async ({ page }) => {
+        await openSoil(page, [soilRow('s1', '1')]);
+        const [s1] = await soilStored(page);
+        await loadJsonReplacing(page, [{ ...s1, name: '다른대장(가명)' }, soilRow('s9', '9')]);
+        await expect(page.locator('.toast', { hasText: '불러오지 않았습니다(접수번호 1)' }).first()).toBeVisible();
+        await page.evaluate((y) => {
+            localStorage.setItem(`soilTestResults_${y}`, JSON.stringify({ s1_0_c0: { pH: '6.5' } }));
+            localStorage.setItem('heuktoram_year', y);
+        }, YEAR);
 
-    test('퇴비: 액비 함께 접수(pairId)로 묶인 원본에 사본이 섞이지 않는다', async ({ page }) => {
+        await page.goto('/heuktoram/');
+        await page.waitForFunction(() => !!(/** @type {any} */ (window).heuktoramManager?.flatRows?.length), null, { timeout: 15000 });
+        const result = await page.evaluate(() => {
+            const m = /** @type {any} */ (window).heuktoramManager;
+            const rows = m.allRows.map((r) => ({ key: r.key, id: r.log.id, number: r.log.receptionNumber }));
+            // 원본이 아닌 모든 행에 pH 를 입력한다 — 「같은 본번 결과 연동」이 원본으로 번지는지 본다
+            for (const r of rows.filter((x) => x.id !== 's1')) m.handleCellEdit(r.key, 'pH', '4.2');
+            return { rows, results: m.testResults };
+        });
+        expect(result.rows.filter((r) => r.number === '1').map((r) => r.id)).toEqual(['s1']);
+        expect(result.rows.map((r) => r.id).sort()).toEqual(['s1', 's9']);
+        expect(result.results.s1_0_c0).toEqual({ pH: '6.5' });
+        expect(result.results.s9_0_c0.pH).toBe('4.2');
+    });
+});
+
+test.describe('ID 없는 옛 대장 — 두 창이 읽고 차례로 저장해도 중복·유실이 없다', () => {
+    const noId = (row) => { const { id: _id, ...rest } = row; return rest; };
+    const memoryIdOf = (page, mgr, number) => page.evaluate(([mgr, number]) =>
+        /** @type {any} */ (window)[mgr].sampleLogs.find((l) => l.receptionNumber === number).id, [mgr, number]);
+
+    test('퇴비: 읽기만으로는 저장소가 바뀌지 않고, 나중 창의 저장은 거부된 뒤 다시 하면 들어간다', async ({ page, context }) => {
+        const seed = [noId(compostRow(1)), noId(compostRow(2))];
         await stale(page);
-        await openCompost(page, [compostRow(1, { pairId: 'P-1' }), compostRow(2, { pairId: 'P-1' })]);
-        const [c1] = await compostStored(page);
-        await loadJsonReplacing(page, [{ ...c1, farmName: '다른대장농장' }]);
-        await expect(page.locator('.toast', { hasText: '내용이 다른 1건' }).first()).toBeVisible();
-        const rows = await compostStored(page);
-        const copy = rows.find((l) => l.farmName === '다른대장농장');
-        expect(copy.pairId).not.toBe('P-1');
-        expect(rows.filter((l) => l.pairId === 'P-1').map((l) => l.id).sort()).toEqual(['c-1', 'c-2']);
+        await openCompost(page, seed);
+        const other = await context.newPage();
+        await stale(other);
+        await openCompost(other);
+        // 두 창 모두 읽었지만 아무도 쓰지 않았다
+        expect(await compostStored(page)).toEqual(seed);
+        expect(await memoryIdOf(page, 'compostManager', '1')).not.toBe(await memoryIdOf(other, 'compostManager', '1'));
+
+        // 먼저 저장한 창: 그대로 저장되고 id가 들어간다
+        await page.evaluate((id) => /** @type {any} */ (window).compostManager.toggleComplete(id), await memoryIdOf(page, 'compostManager', '1'));
+        const afterFirst = await compostStored(page);
+        expect(afterFirst.map((l) => [l.receptionNumber, l.isComplete])).toEqual([['1', true], ['2', false]]);
+        expect(afterFirst.every((l) => typeof l.id === 'string' && l.id !== '')).toBe(true);
+
+        // 나중 창: 거부되고(저장소 그대로) 먼저 저장한 창의 id로 다시 읽는다
+        await other.evaluate((id) => /** @type {any} */ (window).compostManager.toggleComplete(id), await memoryIdOf(other, 'compostManager', '2'));
+        await expect(other.locator('.toast', { hasText: '저장하지 않았습니다' }).first()).toBeVisible();
+        expect(await compostStored(page)).toEqual(afterFirst);
+        expect(await memoryIdOf(other, 'compostManager', '2')).toBe(afterFirst[1].id);
+
+        // 다시 하면 들어간다 — 두 창의 변경이 모두 남고 두 건 그대로
+        await other.evaluate((id) => /** @type {any} */ (window).compostManager.toggleComplete(id), afterFirst[1].id);
+        const final = await compostStored(page);
+        expect(final.map((l) => [l.id, l.receptionNumber, l.isComplete])).toEqual([
+            [afterFirst[0].id, '1', true], [afterFirst[1].id, '2', true]]);
+    });
+
+    test('토양: 두 창이 차례로 새 접수를 넣어도 옛 접수는 한 건씩, 새 접수는 모두 남는다', async ({ page, context }) => {
+        const seed = [noId(soilRow('x1', '1')), noId(soilRow('x2', '2'))];
+        await openSoil(page, seed);
+        const other = await context.newPage();
+        await openSoil(other);
+        expect(await soilStored(page)).toEqual(seed);
+
+        await fillSoil(page, '첫창(가명)');
+        await page.fill('#receptionNumber', '3');
+        await page.click('#navSubmitBtn');
+        await expect(page.locator('#registrationResultModal')).toBeVisible();
+
+        await fillSoil(other, '둘째창(가명)');
+        await other.fill('#receptionNumber', '4');
+        await other.click('#navSubmitBtn');
+        await expect(other.locator('#registrationResultModal')).toBeVisible();
+
+        const rows = await soilStored(page);
+        expect(rows.map((l) => l.receptionNumber).sort()).toEqual(['1', '2', '3', '4']);
+        expect(new Set(rows.map((l) => l.id)).size).toBe(4);
+        expect(rows.every((l) => typeof l.id === 'string' && l.id !== '')).toBe(true);
+        // 두 창의 메모리도 같은 id를 본다 — 다음 저장이 두 건을 만들지 않는다
+        const idsIn = (p) => p.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs.map((l) => l.id).sort());
+        await page.evaluate(() => /** @type {any} */ (window).soilManager.absorbStoredLogs({ requireBase: true }));
+        expect(await idsIn(page)).toEqual(rows.map((l) => l.id).sort());
+        expect(await idsIn(other)).toEqual(rows.map((l) => l.id).sort());
+    });
+
+    test('토양: 나중 창의 삭제는 거부되고, 다시 읽은 뒤 지우면 한 건만 지워진다', async ({ page, context }) => {
+        const seed = [noId(soilRow('x1', '1')), noId(soilRow('x2', '2'))];
+        await openSoil(page, seed);
+        const other = await context.newPage();
+        await openSoil(other);
+
+        await fillSoil(page, '첫창(가명)');
+        await page.fill('#receptionNumber', '3');
+        await page.click('#navSubmitBtn');
+        await expect(page.locator('#registrationResultModal')).toBeVisible();
+        const afterFirst = await soilStored(page);
+
+        await other.evaluate((id) => /** @type {any} */ (window).soilManager.deleteSample(id, '2'), await memoryIdOf(other, 'soilManager', '2'));
+        await expect(other.locator('.toast', { hasText: '저장하지 않았습니다' }).first()).toBeVisible();
+        await expect(other.locator('.toast').filter({ hasText: '삭제되었습니다' })).toHaveCount(0);
+        expect(await soilStored(page)).toEqual(afterFirst);
+
+        await other.evaluate((id) => /** @type {any} */ (window).soilManager.deleteSample(id, '2'), await memoryIdOf(other, 'soilManager', '2'));
+        expect((await soilStored(page)).map((l) => l.receptionNumber).sort()).toEqual(['1', '3']);
+    });
+
+    // 다시 읽으면 이 창이 붙였던 id가 사라진다 — 고치던 접수를 「삭제됐다」고 안내하면 사용자가 다시 접수해 두 건을 만든다
+    test('퇴비: 수정 폼을 연 채 다른 창이 먼저 저장하면 수정은 저장되지 않고, 삭제됐다고 단정하지 않는다', async ({ page }) => {
+        await stale(page);
+        await openCompost(page, [noId(compostRow(1)), noId(compostRow(2))]);
+        await page.evaluate((id) => /** @type {any} */ (window).compostManager.editSample(id), await memoryIdOf(page, 'compostManager', '1'));
+        await otherWindowWrites(page, `return logs.map((l, i) => ({ ...l, id: 'other-' + i, isComplete: i === 1 }))`);
+        const afterOther = await compostStored(page);
+        await page.fill('#name', '이창이고침(가명)');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '대장에서 찾을 수 없습니다' }).first()).toBeVisible();
+        await expect(page.locator('.toast').filter({ hasText: '삭제된 항목' })).toHaveCount(0);
+        await expect(page.locator('.toast').filter({ hasText: '수정이 완료되었습니다' })).toHaveCount(0);
+        expect(await compostStored(page)).toEqual(afterOther);
+
+        // 다시 읽은 목록에서 열어 고치면 그 한 건만 바뀐다
+        await page.evaluate(() => /** @type {any} */ (window).compostManager.editSample('other-0'));
+        await page.fill('#name', '이창이고침(가명)');
+        await page.click('#navSubmitBtn');
+        await expect(page.locator('.toast', { hasText: '수정이 완료되었습니다' }).first()).toBeVisible();
+        expect((await compostStored(page)).map((l) => [l.id, l.name, l.isComplete])).toEqual([
+            ['other-0', '이창이고침(가명)', false], ['other-1', '시드2(가명)', true]]);
+    });
+
+    test('토양: 수정 폼을 연 채 다른 창이 먼저 저장하면 수정은 저장되지 않고 대장은 그대로다', async ({ page }) => {
+        await openSoil(page, [noId(soilRow('x1', '1')), noId(soilRow('x2', '2'))]);
+        await page.evaluate((id) => /** @type {any} */ (window).soilManager.editSample(id), await memoryIdOf(page, 'soilManager', '1'));
+        await page.evaluate((k) => {
+            const logs = JSON.parse(localStorage.getItem(k) || '[]').map((l, i) => ({ ...l, id: `other-${i}`, isComplete: i === 1 }));
+            localStorage.setItem(k, JSON.stringify(logs));
+        }, soilKey);
+        const afterOther = await soilStored(page);
+        await page.fill('#note', '이창비고');
+        await page.click('#navSubmitBtn');
+
+        await expect(page.locator('.toast', { hasText: '대장에서 찾을 수 없습니다' }).first()).toBeVisible();
+        await expect(page.locator('#registrationResultModal')).toBeHidden();
+        expect(await soilStored(page)).toEqual(afterOther);
+        expect(await page.evaluate(() => /** @type {any} */ (window).soilManager.sampleLogs.map((l) => l.id))).toEqual(['other-0', 'other-1']);
     });
 });

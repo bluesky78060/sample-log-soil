@@ -580,10 +580,9 @@ class CompostSampleManager extends window.BaseSampleManager {
                 // 목록 뷰로 전환
                 this.switchView('list');
             } else {
-                // SLS-1-206: 다른 창이 이 항목을 지웠다. 교차 창 갱신이 들어오면서
-                // sampleLogs에서 사라진 상태다. 안내 없이 넘기면 입력한 내용이
-                // 아무 반응 없이 사라진 것처럼 보인다.
-                this.showToast('다른 창에서 삭제된 항목입니다. 수정 내용을 저장할 수 없습니다.', 'error');
+                // SLS-1-206: 교차 창 갱신으로 이 항목이 sampleLogs에서 사라졌다. 안내 없이 넘기면 입력이 아무 반응 없이 사라진 것처럼 보인다.
+                // 「삭제됐다」고 단정하지 않는다 — ID 없는 옛 대장을 다시 읽어 이 창이 붙였던 id만 바뀐 경우도 여기로 온다(다시 접수하면 두 건).
+                this.showToast('수정할 접수를 대장에서 찾을 수 없습니다 — 다른 창에서 삭제했거나 대장이 바뀌어 다시 읽었습니다. 수정 내용은 저장하지 않았으니 목록에서 확인해 주세요.', 'error');
                 this.resetForm();
                 this.receptionNumberInput.value = this.generateNextReceptionNumber();
                 this.editingId = null;

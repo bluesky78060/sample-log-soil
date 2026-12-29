@@ -2323,6 +2323,7 @@
                 const why = {
                     stale: '연도 목록을 불러오는 중이라',
                     conflict: '다른 창과 겹쳐',
+                    legacy: '옛 형식 접수가 있는 대장이 다른 창에서 그새 바뀌어',
                     quota: '저장 공간이 부족해',
                 }[mgr._lastCommitReason] || '브라우저 저장소에 쓸 수 없어';
                 toast(`${why} ${applied}건만 가져오고 멈췄습니다. 나머지는 저장되지 않았습니다. ` +

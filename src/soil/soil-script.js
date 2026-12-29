@@ -667,7 +667,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         } else {
             this._localSaveFailed = true;
             if (guardKeys) this._lastWriteFailure = written;
-            if (guardKeys || written.reason === 'stale') return;   // stale: 자동저장 파일에도 다른 연도 목록을 쓰지 않는다
+            // stale: 자동저장 파일에도 다른 연도 목록을 쓰지 않는다. legacy: 쓰려던 목록은 버려졌다(다시 읽었다)
+            if (guardKeys || written.reason === 'stale' || written.reason === 'legacy') return;
             this._notifyQuotaExceeded({ cloudWritesInThisPath: false });
         }
 
@@ -696,7 +697,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (!window.firestoreDb?.isEnabled()) return;
         const arr = Array.isArray(logs) ? logs : [logs];
         const year = parseInt(forYear, 10);
-        const promises = arr
+        const promises = this._withoutMemoryOnlyIds(arr)
             .filter(log => log.id)
             .map(log => window.firestoreDb.save('soil', year, String(log.id), this._forCloud(log)));
         Promise.allSettled(promises).then(results => {
@@ -850,7 +851,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 this.log('연도 전환 중 — 전체 동기화 생략');
                 return;
             }
-            const snapshot = this.sampleLogs.map(l => this._forCloud(l)); // 레이스 컨디션 방지: 락 진입 시점 스냅샷
+            const snapshot = this._withoutMemoryOnlyIds(this.sampleLogs).map(l => this._forCloud(l)); // 레이스 컨디션 방지: 락 진입 시점 스냅샷
             if (snapshot.length === 0) {
                 // batchSave는 빈 배열에도 false를 반환하므로 호출 생략 (거짓 실패→재시도 루프 방지, saveLogs와 동일 정책)
                 this.log('빈 데이터 — 전체 동기화 생략');
@@ -2850,6 +2851,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         if (moved.changed) {
             const reason = {
                 conflict: '다른 창에서 같은 접수를 먼저 고치거나 지워',
+                legacy: '옛 형식 접수가 있는 대장이 다른 창에서 그새 바뀌어',
                 stale: '연도 목록을 불러오는 중이라',
                 quota: '저장 공간이 가득 차',
             }[this._lastCommitReason] || '브라우저 저장소에 쓸 수 없어';
@@ -2970,7 +2972,8 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.absorbStoredLogs({ requireBase: true });   // 연 뒤 다른 창이 바꾼 것까지 보고 판단한다
         const logIndex = this.sampleLogs.findIndex(l => l.id === this.editingLogId);
         if (logIndex === -1) {
-            this.showToast('수정할 데이터를 찾을 수 없습니다.', 'error');
+            // 지워졌다고 단정하지 않는다 — ID 없는 옛 대장을 다시 읽어 이 창이 붙였던 id만 바뀐 경우도 여기로 온다
+            this.showToast('수정할 접수를 대장에서 찾을 수 없습니다 — 다른 창에서 삭제했거나 대장이 바뀌어 다시 읽었습니다. 수정 내용은 저장하지 않았으니 목록에서 확인해 주세요.', 'error');
             this.cancelEditMode();
             this.switchView('list');
             return;
@@ -6528,12 +6531,12 @@ class SoilSampleManager extends window.BaseSampleManager {
             for (const l of this.sampleLogs) if (marks.has(String(l.id))) l.addressVerified = marks.get(String(l.id));
             let written;
             try { written = this._writeStoredLogs(); } catch { written = { ok: false }; }
-            if (written.reason === 'stale') return;
+            if (written.reason === 'stale' || written.reason === 'legacy') return;   // legacy: 메모리를 다시 읽었다 — 옛 사본을 올리지 않는다
             const live = this.sampleLogs.filter(l => marks.has(String(l.id)) && marks.get(String(l.id)) === l.addressVerified);
             if (live.length > 0) this.firebaseSaveRecords(live, year);
             return;
         }
-        const stored = this._parseStoredLogs(localStorage.getItem(key), key);
+        const stored = this._parseStoredLogs(localStorage.getItem(key));
         if (!stored) return;
         const patched = stored.filter(l => marks.has(String(l?.id)));
         if (patched.length === 0) return;

@@ -45,75 +45,110 @@ describe('JSON 불러오기 — 대체 뜻을 setData에 알린다', () => {
     })
 })
 
-describe('JSON 「추가」 — 같은 ID인데 내용이 다른 접수를 버리거나 같은 ID 두 건으로 두지 않는다', () => {
+describe('JSON 「추가」 — 이미 있는 ID는 불러오지 않는다 (사본을 만들지 않는다)', () => {
     beforeAll(async () => { await import('../../src/shared/BaseSampleManager.js') })
     const merge = (cur, loaded, dedupe) => window.SampleUtils.mergeJSONDataDetailed(cur, loaded, dedupe)
 
-    it('같은 ID인데 내용이 다르면(다른 대장에서 따로 고친 사본) 둘 다 남고 ID가 갈린다', () => {
+    it('같은 ID인데 내용이 다르면 지금 것을 두고 그 건은 불러오지 않는다 — 건수와 건을 돌려준다', () => {
         const mine = { id: 'x', receptionNumber: '1', name: '이 대장에서 고침' }
         const other = { id: 'x', receptionNumber: '1', name: '옛접수' }
         for (const dedupe of [true, false]) {
-            const { data, renamed } = merge([mine], [other], dedupe)
-            expect(data).toHaveLength(2)
-            expect(new Set(data.map(l => l.id)).size).toBe(2)
-            expect(data.map(l => l.name).sort()).toEqual(['옛접수', '이 대장에서 고침'])
-            expect(renamed).toBe(1)
+            const r = merge([mine], [other], dedupe)
+            expect(r.data).toEqual([mine])
+            expect(r.data[0]).toBe(mine)
+            expect(r).toMatchObject({ added: 0, same: 0, conflicts: [other] })
         }
     })
 
-    it('ID와 업무 값이 같으면 중복 제거는 예전처럼 버린다 (동기화 메타데이터만 달라도)', () => {
-        const { data, renamed } = merge([{ id: 'a', name: '가', syncedAt: 1 }], [{ id: 'a', name: '가', syncedAt: 2 }], true)
-        expect(data).toHaveLength(1)
-        expect(renamed).toBe(0)
+    it('ID 자료형만 달라도(1 과 "1") 같은 접수다', () => {
+        const r = merge([{ id: '1', name: '가' }], [{ id: 1, name: '나' }], true)
+        expect(r.data).toHaveLength(1)
+        expect(r.conflicts).toHaveLength(1)
     })
 
-    it('중복 제거가 없으면 같은 ID 두 건이 되지 않게 새 ID로 더한다', () => {
-        const { data } = merge([{ id: 'a', name: '가' }], [{ id: 'a', name: '가' }, { id: 'a', name: '나' }], false)
-        expect(data).toHaveLength(3)
-        expect(new Set(data.map(l => l.id)).size).toBe(3)
+    it('ID와 업무 값이 같으면 조용히 건너뛴다 (동기화 메타데이터만 달라도, 중복 제거 여부와 무관하게)', () => {
+        for (const dedupe of [true, false]) {
+            const r = merge([{ id: 'a', name: '가', syncedAt: 1 }], [{ id: 'a', name: '가', syncedAt: 2 }], dedupe)
+            expect(r.data).toHaveLength(1)
+            expect(r).toMatchObject({ added: 0, same: 1, conflicts: [] })
+        }
     })
 
-    it('새 ID를 준 건이 있으면 불러오기 안내가 알린다', async () => {
-        const toast = vi.fn()
-        vi.spyOn(window, 'confirm').mockReturnValue(true)
-        const input = document.createElement('input')
-        window.SampleUtils.setupJSONLoadHandler({ inputElement: input, getData: () => [{ id: '9', name: '이창' }], setData: () => {},
-            saveData: () => true, renderData: () => {}, showToast: toast, deduplicateById: true })
-        Object.defineProperty(input, 'files', { value: [{ text: async () => JSON.stringify([{ id: '9', name: '다른대장' }]) }] })
-        input.dispatchEvent(new Event('change'))
-        await vi.waitFor(() => expect(toast).toHaveBeenCalled())
-        expect(toast.mock.calls[0][0]).toContain('내용이 다른 1건')
-        expect(toast.mock.calls[0][1]).toBe('warning')
+    it('파일 안에 같은 ID가 두 번 있어도 한 건만 들어온다', () => {
+        const r = merge([{ id: 'k' }], [{ id: 'a', name: '가' }, { id: 'a', name: '가' }, { id: 'a', name: '나' }], false)
+        expect(r.data.map(l => l.id)).toEqual(['k', 'a'])
+        expect(r).toMatchObject({ added: 1, same: 1 })
+        expect(r.conflicts.map(l => l.name)).toEqual(['나'])
+    })
+
+    it('새 접수는 그룹·묶음·짝 값을 그대로 달고 들어오고, 입력과 기존 기록은 바뀌지 않는다', () => {
+        const cur = [{ id: 's1', groupId: 'G', sampleBundleId: 'B', pairId: 'P', name: '원본' }]
+        const loaded = [{ ...cur[0], name: '다른대장' }, { id: 'n', groupId: 'G', sampleBundleId: 'B', pairId: 'P', name: '새' }]
+        const snapshot = JSON.stringify([cur, loaded])
+        const r = merge(cur, loaded, true)
+        expect(r.data.map(l => l.id)).toEqual(['n', 's1'])
+        expect(r.data.find(l => l.id === 'n')).toEqual(loaded[1])
+        expect(JSON.stringify([cur, loaded])).toBe(snapshot)
+    })
+
+    it('3차 리뷰 MAJOR 2: 같은 백업을 다시 추가해도 늘지 않는다 (내용 다른 a + 신규 n, 같은 그룹·묶음)', () => {
+        const cur = [{ id: 'a', receptionNumber: '1', groupId: 'G', sampleBundleId: 'B', name: '원본' }]
+        const backup = [
+            { id: 'a', receptionNumber: '1', groupId: 'G', sampleBundleId: 'B', name: '다른내용' },
+            { id: 'n', receptionNumber: '2', groupId: 'G', sampleBundleId: 'B', name: '신규' },
+        ]
+        for (const dedupe of [true, false]) {
+            const once = merge(cur, backup, dedupe)
+            expect(once.data.map(l => l.id).sort()).toEqual(['a', 'n'])
+            expect(once).toMatchObject({ added: 1, same: 0 })
+            const twice = merge(once.data, backup, dedupe)
+            expect(twice.data.map(l => l.id).sort()).toEqual(['a', 'n'])
+            expect(twice).toMatchObject({ added: 0, same: 1 })
+            expect(twice.conflicts.map(l => l.name)).toEqual(['다른내용'])
+            const thrice = merge(twice.data, backup, dedupe)
+            expect(thrice.data).toHaveLength(2)
+            expect(thrice.data.find(l => l.id === 'a').name).toBe('원본')
+        }
     })
 })
 
-describe('JSON 「추가」 — 새 ID로 떼어 낸 사본은 기존 그룹·묶음·액비 짝에서도 떨어진다', () => {
-    const merge = (cur, loaded, dedupe) => window.SampleUtils.mergeJSONDataDetailed(cur, loaded, dedupe)
-    const cur = [
-        { id: 's1', groupId: 'G', sampleBundleId: 'B', pairId: 'P', name: '원본' },
-        { id: 's2', groupId: 'G', sampleBundleId: 'B', pairId: 'P', name: '원본2' },
-    ]
+describe('JSON 「추가」 안내 — 실제로 더한 건수만 세고, 불러오지 않은 건은 건수와 접수번호로 알린다', () => {
+    beforeAll(async () => { await import('../../src/shared/BaseSampleManager.js') })
 
-    it('사본의 groupId·sampleBundleId·pairId는 새 값, 원본은 그대로', () => {
-        const { data } = merge(cur, [{ ...cur[0], name: '다른대장' }], true)
-        const copy = data.find(l => l.name === '다른대장')
-        for (const k of ['groupId', 'sampleBundleId', 'pairId']) expect(copy[k]).not.toBe(cur[0][k])
-        expect(data.filter(l => l.groupId === 'G').map(l => l.id).sort()).toEqual(['s1', 's2'])
+    async function add(current, loaded) {
+        const toast = vi.fn()
+        const setData = vi.fn()
+        vi.spyOn(window, 'confirm').mockReturnValue(true)
+        const input = document.createElement('input')
+        window.SampleUtils.setupJSONLoadHandler({ inputElement: input, getData: () => current, setData,
+            saveData: () => true, renderData: () => {}, showToast: toast, deduplicateById: true })
+        Object.defineProperty(input, 'files', { value: [{ text: async () => JSON.stringify(loaded) }] })
+        input.dispatchEvent(new Event('change'))
+        await vi.waitFor(() => expect(toast).toHaveBeenCalled())
+        return { text: toast.mock.calls[0][0], type: toast.mock.calls[0][1], data: setData.mock.calls[0][0] }
+    }
+
+    it('내용이 다른 같은 접수는 불러온 건수에 넣지 않고 번호를 알린다', async () => {
+        const { text, type, data } = await add(
+            [{ id: '9', receptionNumber: '12', name: '이창' }, { id: '8', receptionNumber: '13', name: '같음' }],
+            [{ id: '9', receptionNumber: '12', name: '다른대장' }, { id: '8', receptionNumber: '13', name: '같음' }, { id: '7', receptionNumber: '14' }])
+        expect(text).toContain('1건의 데이터를 불러왔습니다.')
+        expect(text).toContain('이미 있는 1건은 건너뛰었습니다.')
+        expect(text).toContain('1건은 같은 접수가 이미 있고 내용이 달라 불러오지 않았습니다(접수번호 12).')
+        expect(type).toBe('warning')
+        expect(data.map(l => l.id)).toEqual(['7', '9', '8'])
     })
 
-    it('같은 가져온 그룹의 사본들(과 함께 온 새 기록)은 한 새 그룹으로 묶인다', () => {
-        const { data } = merge(cur, [{ ...cur[0], name: 'x1' }, { ...cur[1], name: 'x2' }, { id: 'n', groupId: 'G', name: '새' }], true)
-        const imported = data.filter(l => ['x1', 'x2', '새'].includes(l.name))
-        expect(new Set(imported.map(l => l.groupId)).size).toBe(1)
-        expect(imported[0].groupId).not.toBe('G')
+    it('불러오지 않은 건이 많으면 번호는 10개까지만 적고 나머지는 건수로 알린다', async () => {
+        const cur = Array.from({ length: 12 }, (_, i) => ({ id: `i${i}`, receptionNumber: String(i + 1), name: '이창' }))
+        const { text } = await add(cur, cur.map(l => ({ ...l, name: '다른대장' })))
+        expect(text).toContain('0건의 데이터를 불러왔습니다.')
+        expect(text).toContain('12건은 같은 접수가 이미 있고 내용이 달라 불러오지 않았습니다(접수번호 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 외 2건).')
     })
 
-    it('떼어 낸 사본이 없으면 새 기록은 예전처럼 기존 그룹에 붙고, 입력은 바꾸지 않는다', () => {
-        const loaded = [{ id: 'n', groupId: 'G', name: '새' }]
-        const { data } = merge(cur, loaded, true)
-        expect(data.find(l => l.id === 'n').groupId).toBe('G')
-        const loaded2 = [{ ...cur[0], name: '다른' }, { id: 'n2', groupId: 'G' }]
-        merge(cur, loaded2, true)
-        expect(loaded2[1].groupId).toBe('G')
+    it('건너뛴 것이 없으면 예전 문구 그대로, 성공으로 알린다', async () => {
+        const { text, type } = await add([{ id: '1' }], [{ id: '2' }, { id: '3' }])
+        expect(text).toBe('2건의 데이터를 불러왔습니다.')
+        expect(type).toBe('success')
     })
 })

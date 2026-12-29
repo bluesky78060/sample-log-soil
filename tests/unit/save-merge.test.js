@@ -302,26 +302,30 @@ function soilManager(seed) {
 const soilStored = () => JSON.parse(localStorage.getItem(SOIL_KEY) || '[]')
 const toasts = (m) => m.showToast.mock.calls.map(c => c[0]).join('\n')
 
-describe('R2-1 ID 없는 옛 접수 — 두 창이 따로 ID를 붙여도 한 건으로 남는다', () => {
-    it('퇴비(base): 다른 창이 ID를 붙여 저장한 뒤 이 창이 다른 접수를 저장해도 옛 접수는 한 건, 다른 창의 ID', async () => {
+describe('R2-1 ID 없는 옛 접수 — 다른 창이 먼저 ID를 붙여 저장했으면 합치지 않고 거부한다 (두 건이 되지 않는다)', () => {
+    it('퇴비(base) 배경 저장: 쓰지 않고 다른 창의 ID로 다시 읽는다', async () => {
         const legacy = { receptionNumber: '1', name: '옛접수' }
         const m = loadedManager([legacy])
         otherWindow(() => [{ ...legacy, id: 'B-ID' }])
         m.sampleLogs.push(rec('2'))
         await m.saveLogs()
-        const ones = stored().filter(l => l.receptionNumber === '1')
-        expect(ones.map(l => l.id)).toEqual(['B-ID'])
-        expect(stored()).toHaveLength(2)
-        expect(m.sampleLogs.filter(l => l.receptionNumber === '1').map(l => l.id)).toEqual(['B-ID'])
+        expect(stored().map(l => l.id)).toEqual(['B-ID'])
+        expect(m.sampleLogs.map(l => l.id)).toEqual(['B-ID'])
     })
 
-    it('토양: 같은 상황에서 옛 접수가 두 건이 되지 않는다', async () => {
+    it('토양 사용자 조작: 거부되고, 다시 하면 옛 접수는 한 건인 채 저장된다', async () => {
         const legacy = { receptionNumber: '1', name: '옛접수', isComplete: false }
         const m = soilManager([legacy])
         localStorage.setItem(SOIL_KEY, JSON.stringify([{ ...legacy, id: 'B-ID' }]))
-        const change = m.beginLogChange()
-        m.sampleLogs.push({ id: 'n2', receptionNumber: '2', isComplete: false })
-        expect(m.commitLogChange(change)).toBe(true)
+        const add = () => {
+            const change = m.beginLogChange()
+            m.sampleLogs.push({ id: 'n2', receptionNumber: '2', isComplete: false })
+            return m.commitLogChange(change)
+        }
+        expect(add()).toBe(false)
+        expect(m._lastCommitReason).toBe('legacy')
+        expect(soilStored().map(l => l.id)).toEqual(['B-ID'])
+        expect(add()).toBe(true)
         expect(soilStored().filter(l => l.receptionNumber === '1').map(l => l.id)).toEqual(['B-ID'])
         expect(soilStored()).toHaveLength(2)
     })
@@ -471,23 +475,14 @@ const toggle = (m, i) => {
     return m.commitLogChange(change)
 }
 
-describe('R3-1 ID 없는 옛 접수 — 같은 저장본을 읽은 창은 같은 ID를 붙인다', () => {
+describe('R3-1 ID 없는 옛 접수 — 두 창이 같은 저장본을 읽고 각각 고친다 (자세한 시나리오는 legacy-id.test.js)', () => {
     const legacy = { receptionNumber: '1', name: '옛접수', isComplete: false }
-
-    it('같은 문자열을 읽으면 같은 id, 내용이 같은 두 건은 다른 id', () => {
-        const m = loadedManager([legacy, { ...legacy }, rec('k')])
-        const raw = localStorage.getItem(KEY)
-        const a = m._parseStoredLogs(raw, KEY).map(l => l.id)
-        expect(m._parseStoredLogs(raw, KEY).map(l => l.id)).toEqual(a)
-        expect(a[0]).not.toBe(a[1])
-        expect(a[2]).toBe('k')
-    })
 
     it('두 창이 같은 옛 접수를 각각 완료로 바꿔도 한 건으로 남는다', () => {
         const a = loadedManager([legacy])
         const b = peerManager()
         expect(toggle(b, 0)).toBe(true)
-        toggle(a, 0)
+        expect(toggle(a, 0)).toBe(false)
         expect(stored()).toHaveLength(1)
         expect(stored()[0].isComplete).toBe(true)
     })
@@ -500,9 +495,10 @@ describe('R3-1 ID 없는 옛 접수 — 같은 저장본을 읽은 창은 같은
         expect(b.commitLogChange(change)).toBe(true)
         expect(toggle(a, 0)).toBe(false)
         expect(stored().map(l => l.receptionNumber)).toEqual(['2'])
+        expect(a.sampleLogs.map(l => l.receptionNumber)).toEqual(['2'])
     })
 
-    it('내용이 같은 옛 두 건을 두 창이 서로 다른 쪽을 지우면 둘 다 지워진다', () => {
+    it('내용이 같은 옛 두 건을 두 창이 서로 다른 쪽을 지우면, 나중 창은 거부되고 지운 것이 되살아나지 않는다', () => {
         const a = loadedManager([legacy, { ...legacy }])
         const b = peerManager()
         let change = b.beginLogChange()
@@ -510,8 +506,9 @@ describe('R3-1 ID 없는 옛 접수 — 같은 저장본을 읽은 창은 같은
         expect(b.commitLogChange(change)).toBe(true)
         change = a.beginLogChange()
         a.sampleLogs.splice(1, 1)
-        expect(a.commitLogChange(change)).toBe(true)
-        expect(stored()).toHaveLength(0)
+        expect(a.commitLogChange(change)).toBe(false)
+        expect(stored()).toHaveLength(1)
+        expect(a.sampleLogs).toHaveLength(1)
     })
 })
 

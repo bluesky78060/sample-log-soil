@@ -1,81 +1,310 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 
-// SLS-1-325: ID 없는 옛 접수의 id — 읽는 자리에서 무작위로 붙여 곧바로 쓴다.
-// 같은 PC의 뒤에 연 창은 그 id를 읽고, 다른 PC 사본은 다른 id라 클라우드에서 겹쳐 쓰지 않는다.
+// SLS-1-325: ID 없는 옛 접수의 id는 읽을 때 메모리에서만 붙고, 이 창의 다음 저장과 함께 저장소에 들어간다.
+// 그 전에 저장소가 바뀌면(다른 창이 먼저 저장) 합치지 않고 저장을 거부한 뒤 다시 읽는다.
+// 읽는 자리에서 id를 쓰지 않는다 — 읽기만 한 창이 다른 창의 저장을 덮던 결함(3차 리뷰 MAJOR 1)의 회귀 가드.
 
+let realFirestoreDb
 beforeAll(async () => {
+    await import('../../src/shared/sync-utils.js')
     await import('../../src/shared/BaseSampleManager.js')
     await import('../../src/shared/firestore-db.js')
+    realFirestoreDb = window.firestoreDb
+    await import('../../src/soil/sample-bundle.js')
+    await import('../../src/soil/soil-result-remap.js')
+    await import('../../src/soil/soil-script.js')
 })
-beforeEach(() => { localStorage.clear(); vi.restoreAllMocks() })
+beforeEach(() => {
+    localStorage.clear()
+    vi.restoreAllMocks()
+    window.firestoreDb = realFirestoreDb   // cloud()가 가짜로 바꾼다
+    delete window.firebaseConfig
+})
 
 const KEY = 'compostSampleLogs_2026'
-const legacy = [{ receptionNumber: '1', name: '옛접수', isComplete: false }, { receptionNumber: '1', name: '옛접수', isComplete: false }]
-function manager() {
+const SOIL_KEY = 'soilSampleLogs_2026'
+const legacy = [{ receptionNumber: '1', name: '옛접수', isComplete: false }, { receptionNumber: '2', name: '옛접수2', isComplete: false }]
+const stubs = () => ({ showToast: vi.fn(), log: () => {}, triggerAutoSave: vi.fn(), updateRecordCount: vi.fn(),
+    filterAndRenderLogs: vi.fn(), onAfterSave: vi.fn() })
+
+/** 지금 저장소 값을 읽은 창 (퇴비 = base 저장 경로) */
+function openWindow() {
     const m = new window.BaseSampleManager({ moduleKey: 'compost', moduleName: '퇴비', storageKey: 'compostSampleLogs' })
     m.selectedYear = '2026'
-    Object.assign(m, { showToast: vi.fn(), log: () => {}, triggerAutoSave: vi.fn(), updateRecordCount: vi.fn(),
-        filterAndRenderLogs: vi.fn(), onAfterSave: vi.fn(), migrateCompletedField: (logs) => logs })
+    Object.assign(m, stubs(), { migrateCompletedField: (logs) => logs })
+    m.sampleLogs = m._readStoredLogs(KEY)
     return m
 }
-const stored = () => JSON.parse(localStorage.getItem(KEY) || '[]')
+function openSoilWindow() {
+    const m = new window.SoilSampleManager()
+    m.selectedYear = '2026'
+    Object.assign(m, stubs(), { autoSaveToFile: vi.fn() })
+    m.sampleLogs = m.migrateCompletedField(m._readStoredLogs(SOIL_KEY))
+    return m
+}
+const stored = (key = KEY) => JSON.parse(localStorage.getItem(key) || '[]')
 const quota = () => Object.assign(new Error('quota'), { name: 'QuotaExceededError' })
-const toggle = (m) => {
+const toasts = (m) => m.showToast.mock.calls.map(c => c[0]).join('\n')
+/** n번 접수의 성명을 고쳐 저장한다 (사용자 조작) */
+const rename = (m, number, name) => {
     const change = m.beginLogChange()
-    m.sampleLogs[0].isComplete = !m.sampleLogs[0].isComplete
+    m.sampleLogs.find(l => l.receptionNumber === number).name = name
     return m.commitLogChange(change)
 }
+const cloud = () => {
+    const batchSave = vi.fn(() => Promise.resolve(true))
+    const save = vi.fn(() => Promise.resolve(true))
+    window.firestoreDb = { isEnabled: () => true, batchSave, save }
+    return { batchSave, save, uploadedIds: () => [...batchSave.mock.calls.flatMap(c => c[2]), ...save.mock.calls.map(c => ({ id: c[2] }))].map(d => String(d.id)) }
+}
 
-describe('옛 접수 id', () => {
-    it('읽으면 곧바로 저장소에 써서, 뒤에 연 창이 같은 id를 읽는다', () => {
+describe('읽는 자리에서는 저장소에 쓰지 않는다', () => {
+    it('ID 없는 옛 접수를 읽어도 저장소 문자열은 그대로이고, 메모리에만 서로 다른 id가 붙는다', () => {
         localStorage.setItem(KEY, JSON.stringify(legacy))
-        const a = manager()
-        a.sampleLogs = a._readStoredLogs(KEY)
-        const ids = a.sampleLogs.map(l => l.id)
-        expect(new Set(ids).size).toBe(2)
-        expect(stored().map(l => l.id)).toEqual(ids)
-        const b = manager()
-        expect(b._readStoredLogs(KEY).map(l => l.id)).toEqual(ids)
-    })
-
-    it('같은 창은 같은 기록을 다시 읽어도 같은 id, 다른 창(다른 PC 사본)은 다른 id', () => {
-        const raw = JSON.stringify(legacy)
-        const a = manager()
-        const first = a._parseStoredLogs(raw, KEY).map(l => l.id)
-        expect(a._parseStoredLogs(raw, KEY).map(l => l.id)).toEqual(first)
-        expect(manager()._parseStoredLogs(raw, KEY).some(l => first.includes(l.id))).toBe(false)
-    })
-
-    it('키를 주지 않은 읽기는 id를 붙이지 않는다', () => {
-        expect(manager()._parseStoredLogs(JSON.stringify(legacy)).every(l => l.id === undefined)).toBe(true)
-    })
-
-    it('바로 쓰기가 용량으로 실패해도 저장소는 그대로이고, 다음 저장이 한 건으로 쓴다', () => {
-        localStorage.setItem(KEY, JSON.stringify([legacy[0]]))
         const before = localStorage.getItem(KEY)
-        const spy = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw quota() })
-        const a = manager()
-        a.sampleLogs = a._readStoredLogs(KEY)
+        const setItem = vi.spyOn(localStorage, 'setItem')
+        const a = openWindow()
+        expect(setItem).not.toHaveBeenCalled()
         expect(localStorage.getItem(KEY)).toBe(before)
-        spy.mockRestore()
-        expect(toggle(a)).toBe(true)
-        expect(stored()).toHaveLength(1)
-        expect(stored()[0]).toMatchObject({ id: a.sampleLogs[0].id, isComplete: true })
+        expect(new Set(a.sampleLogs.map(l => l.id)).size).toBe(2)
+        expect(a.sampleLogs.every(l => typeof l.id === 'string' && l.id !== '')).toBe(true)
     })
 
-    it('바로 쓰기가 실패한 사이 다른 창이 id를 붙여 썼으면, 이 창의 수정은 충돌로 멈추고 두 건이 되지 않는다', () => {
+    it('다시 읽기(absorbStoredLogs)도 쓰지 않는다', () => {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        const a = openWindow()
+        localStorage.setItem(KEY, JSON.stringify([...legacy, { receptionNumber: '3' }]))
+        const before = localStorage.getItem(KEY)
+        const setItem = vi.spyOn(localStorage, 'setItem')
+        expect(a.absorbStoredLogs()).toBe(true)
+        expect(setItem).not.toHaveBeenCalled()
+        expect(localStorage.getItem(KEY)).toBe(before)
+        expect(a.sampleLogs).toHaveLength(3)
+    })
+
+    it('3차 리뷰 MAJOR 1: 읽기만 한 창 B는 그새 성공한 A의 저장을 덮지 않는다', () => {
         localStorage.setItem(KEY, JSON.stringify([legacy[0]]))
-        const spy = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw quota() })
-        const a = manager()
-        a.sampleLogs = a._readStoredLogs(KEY)
+        const realSet = localStorage.setItem.bind(localStorage)
+        let pending = true
+        let aSaved = null
+        const saveInA = () => { pending = false; aSaved = rename(openWindow(), '1', 'A가 고침') }
+        // B가 읽는 도중 쓰려 하면(예전 구현: 「읽은 값 그대로」 비교를 통과한 뒤의 id 쓰기) 그 쓰기 직전에 A의 저장을 끼워 넣는다
+        vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+            if (pending && k === KEY) saveInA()
+            return realSet(k, v)
+        })
+        const b = openWindow()
+        if (pending) saveInA()   // 읽기가 쓰지 않았다 — A는 그 뒤에 저장한다
+        expect(aSaved).toBe(true)
+        expect(b.sampleLogs[0].name).toBe('옛접수')
+        expect(stored().map(l => l.name)).toEqual(['A가 고침'])
+    })
+})
+
+describe('두 창이 ID 없는 대장을 읽고 차례로 저장한다', () => {
+    function twoWindows() {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        const a = openWindow()
+        const b = openWindow()
+        expect(b.sampleLogs.map(l => l.id)).not.toEqual(a.sampleLogs.map(l => l.id))
+        return { a, b }
+    }
+
+    it('먼저 저장한 창(A)은 그대로 저장되고 id가 저장소에 들어간다', () => {
+        const { a } = twoWindows()
+        expect(rename(a, '1', 'A가 고침')).toBe(true)
+        expect(stored().map(l => l.id)).toEqual(a.sampleLogs.map(l => l.id))
+        expect(stored().map(l => l.name)).toEqual(['A가 고침', '옛접수2'])
+    })
+
+    it('나중 창(B)의 저장은 거부되고 다시 읽는다 — 중복도 유실도 없다', () => {
+        const { a, b } = twoWindows()
+        expect(rename(a, '1', 'A가 고침')).toBe(true)
+        const afterA = localStorage.getItem(KEY)
+
+        expect(rename(b, '2', 'B가 고침')).toBe(false)
+        expect(b._lastCommitReason).toBe('legacy')
+        expect(localStorage.getItem(KEY)).toBe(afterA)                       // 아무것도 쓰지 않았다
+        expect(toasts(b)).toContain('저장하지 않았습니다')
+        expect(b.sampleLogs.map(l => [l.id, l.name])).toEqual(stored().map(l => [l.id, l.name]))   // A의 id·수정을 읽어 들였다
+
+        // 다시 시도하면 저장된다 — 이제 두 창이 같은 id를 본다
+        expect(rename(b, '2', 'B가 고침')).toBe(true)
+        expect(stored().map(l => l.name)).toEqual(['A가 고침', 'B가 고침'])
+        expect(stored().map(l => l.id)).toEqual(a.sampleLogs.map(l => l.id))
+        // A의 다음 저장도 B의 수정을 지우지 않는다
+        expect(rename(a, '1', 'A가 또 고침')).toBe(true)
+        expect(stored().map(l => l.name)).toEqual(['A가 또 고침', 'B가 고침'])
+        expect(stored()).toHaveLength(2)
+    })
+
+    it('나중 창의 신규 접수도 같다 — 거부 뒤 다시 접수하면 옛 접수는 한 건씩이다', () => {
+        const { a, b } = twoWindows()
+        expect(rename(a, '1', 'A가 고침')).toBe(true)
+        const add = () => {
+            const change = b.beginLogChange()
+            b.sampleLogs.push({ id: 'new-3', receptionNumber: '3', name: '새접수' })
+            return b.commitLogChange(change)
+        }
+        expect(add()).toBe(false)
+        expect(stored().map(l => l.receptionNumber)).toEqual(['1', '2'])
+        expect(add()).toBe(true)
+        expect(stored().map(l => l.receptionNumber).sort()).toEqual(['1', '2', '3'])
+    })
+
+    it('나중 창의 배경 저장도 두 건을 만들지 않고, 다시 읽은 뒤 클라우드로 가지 않는다', async () => {
+        const { a, b } = twoWindows()
+        expect(rename(a, '1', 'A가 고침')).toBe(true)
+        const afterA = localStorage.getItem(KEY)
+        const { batchSave } = cloud()
+        b.sampleLogs[1].isComplete = true
+        await b.saveLogs()
+        expect(localStorage.getItem(KEY)).toBe(afterA)
+        expect(batchSave).not.toHaveBeenCalled()
+        expect(b.sampleLogs.map(l => l.id)).toEqual(a.sampleLogs.map(l => l.id))
+        expect(b.filterAndRenderLogs).toHaveBeenCalled()
+    })
+
+    it('토양(saveLogs 오버라이드)도 같다', () => {
+        localStorage.setItem(SOIL_KEY, JSON.stringify(legacy))
+        const a = openSoilWindow()
+        const b = openSoilWindow()
+        expect(rename(a, '1', 'A가 고침')).toBe(true)
+        expect(rename(b, '2', 'B가 고침')).toBe(false)
+        expect(rename(b, '2', 'B가 고침')).toBe(true)
+        expect(stored(SOIL_KEY).map(l => l.name)).toEqual(['A가 고침', 'B가 고침'])
+        expect(stored(SOIL_KEY).map(l => l.id)).toEqual(a.sampleLogs.map(l => l.id))
+    })
+
+    it('한 번 저장한 뒤에는 보통의 병합이다 (ID 있는 대장은 거부하지 않는다)', () => {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        expect(rename(openWindow(), '1', '먼저 저장')).toBe(true)   // id가 들어갔다
+        const a = openWindow()
+        const b = openWindow()
+        expect(rename(a, '1', 'A')).toBe(true)
+        expect(rename(b, '2', 'B')).toBe(true)
+        expect(stored().map(l => l.name)).toEqual(['A', 'B'])
+    })
+
+    it('ID 있는 대장을 읽은 뒤 다른 창이 ID 없는 값을 직접 썼으면(설정 창 복원 등) 합쳐 쓰면서 id를 준다 — 쓴 문자열에 ID 없는 접수가 남지 않는다', () => {
+        localStorage.setItem(KEY, JSON.stringify([{ id: 'k1', receptionNumber: '1', name: '가' }]))
+        const a = openWindow()
+        localStorage.setItem(KEY, JSON.stringify([{ id: 'k1', receptionNumber: '1', name: '가' }, { receptionNumber: '7', name: '복원된 옛접수' }]))
+        expect(rename(a, '1', '고침')).toBe(true)
+        expect(stored().map(l => l.name)).toEqual(['고침', '복원된 옛접수'])
+        expect(stored().every(l => typeof l.id === 'string' && l.id !== '')).toBe(true)
+        // 다음 저장은 보통의 병합이다 — 그 접수가 두 건이 되지 않는다
+        const b = openWindow()
+        expect(rename(b, '7', 'B가 고침')).toBe(true)
+        expect(rename(a, '1', '또 고침')).toBe(true)
+        expect(stored().map(l => l.name)).toEqual(['또 고침', 'B가 고침'])
+    })
+
+    it('그 합쳐 쓰기가 용량으로 실패하면 방금 준 id는 버려진다 — 클라우드로 나가지 않고, 다음 저장에서 그 접수가 두 건이 되지 않는다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([{ id: 'k1', receptionNumber: '1', name: '가' }]))
+        const a = openWindow()
+        localStorage.setItem(KEY, JSON.stringify([{ id: 'k1', receptionNumber: '1', name: '가' }, { receptionNumber: '7', name: '복원된 옛접수' }]))
+        const { uploadedIds } = cloud()
+        const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
+        await a.saveLogs()
+        expect(uploadedIds()).toEqual(['k1'])
+        expect(a.sampleLogs.map(l => l.id)).toEqual(['k1'])
         spy.mockRestore()
-        const b = manager()
-        b.sampleLogs = b._readStoredLogs(KEY)
-        expect(b.sampleLogs[0].id).not.toBe(a.sampleLogs[0].id)
-        expect(toggle(b)).toBe(true)
-        expect(toggle(a)).toBe(false)
-        expect(stored()).toHaveLength(1)
-        expect(stored()[0]).toMatchObject({ id: b.sampleLogs[0].id, isComplete: true })
+        await a.saveLogs()
+        expect(stored().map(l => l.receptionNumber)).toEqual(['1', '7'])
+        expect(a.sampleLogs.map(l => l.id)).toEqual(stored().map(l => l.id))
+    })
+
+    it('저장소 값이 깨져 있으면 거부하지 않고 예전처럼 덮어써 고친다', () => {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        const a = openWindow()
+        localStorage.setItem(KEY, '{깨짐')
+        expect(rename(a, '1', '고침')).toBe(true)
+        expect(stored().map(l => l.name)).toEqual(['고침', '옛접수2'])
+    })
+})
+
+describe('메모리에만 있는 id는 로컬에 써지기 전에 클라우드로 나가지 않는다', () => {
+    it('퇴비: 로컬 쓰기가 용량으로 실패한 배경 저장은 옛 접수를 올리지 않는다 (ID 있는 접수만 올린다)', async () => {
+        localStorage.setItem(KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9' }]))
+        const a = openWindow()
+        const memoryId = a.sampleLogs[0].id
+        const { batchSave, uploadedIds } = cloud()
+        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
+        await a.saveLogs()
+        expect(batchSave).toHaveBeenCalledTimes(1)
+        expect(uploadedIds()).toEqual(['k'])
+        expect(uploadedIds()).not.toContain(memoryId)
+    })
+
+    it('퇴비: 저장이 성공하면 그때 함께 올라간다', async () => {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        const a = openWindow()
+        const { uploadedIds } = cloud()
+        await a.saveLogs()
+        expect(stored().map(l => l.id)).toEqual(a.sampleLogs.map(l => l.id))
+        expect(uploadedIds().sort()).toEqual(a.sampleLogs.map(l => l.id).sort())
+    })
+
+    it('퇴비: 사용자 조작이 용량으로 실패하면 아무것도 올리지 않는다', () => {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        const a = openWindow()
+        const { batchSave } = cloud()
+        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
+        expect(rename(a, '1', '고침')).toBe(false)
+        expect(batchSave).not.toHaveBeenCalled()
+    })
+
+    it('토양: 개별 업로드·전체 동기화 모두 아직 안 써진 옛 접수를 뺀다', async () => {
+        localStorage.setItem(SOIL_KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9', isComplete: false }]))
+        const a = openSoilWindow()
+        const memoryId = a.sampleLogs[0].id
+        const { uploadedIds } = cloud()
+        a.firebaseSaveRecords(a.sampleLogs)
+        await a.firebaseBatchSync()
+        expect(uploadedIds()).toEqual(['k', 'k'])
+        expect(uploadedIds()).not.toContain(memoryId)
+    })
+
+    it('토양: 주소 검증 표시의 배경 쓰기가 실패해도 옛 접수는 올리지 않는다', () => {
+        localStorage.setItem(SOIL_KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9', isComplete: false }]))
+        const a = openSoilWindow()
+        const { uploadedIds } = cloud()
+        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
+        a._persistVerificationMarks('2026', new Map(a.sampleLogs.map(l => [String(l.id), true])))
+        expect(uploadedIds()).toEqual(['k'])
+    })
+
+    it('연도 로드(클라우드 병합): 로컬에 옛 접수가 있으면 병합 결과를 캐시하지도, 옛 접수를 올리지도 않는다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9' }]))
+        const before = localStorage.getItem(KEY)
+        const a = openWindow()
+        Object.assign(a, { _firebaseCache: new Map(), FileAPI: null, onAfterLoad: () => null, getAdditionalMigrations: () => [] })
+        window.firebaseConfig = { isEnabled: () => true }
+        const { batchSave, uploadedIds } = cloud()
+        a.loadFromFirebase = async () => ({ data: [{ id: 'c1', receptionNumber: '5', syncedAt: 1 }], fromCache: false })
+        await a.loadYearData('2026')
+        expect(localStorage.getItem(KEY)).toBe(before)
+        expect(a.sampleLogs.map(l => l.receptionNumber).sort()).toEqual(['1', '5', '9'])
+        expect(uploadedIds()).toEqual(['k'])                    // 로컬 전용 중 ID가 저장돼 있는 것만
+        // 첫 저장이 병합 결과와 id를 함께 쓰고, 그때 올린다
+        batchSave.mockClear()
+        await a.saveLogs()
+        expect(stored().map(l => l.receptionNumber).sort()).toEqual(['1', '5', '9'])
+        expect(stored().every(l => l.id)).toBe(true)
+        expect(uploadedIds().sort()).toEqual(stored().map(l => String(l.id)).sort())
+    })
+
+    it('연도 로드(클라우드 병합): ID 없는 접수가 없으면 예전처럼 캐시하고 로컬 전용분을 올린다', async () => {
+        localStorage.setItem(KEY, JSON.stringify([{ id: 'k', receptionNumber: '9' }]))
+        const a = openWindow()
+        Object.assign(a, { _firebaseCache: new Map(), FileAPI: null, onAfterLoad: () => null, getAdditionalMigrations: () => [] })
+        window.firebaseConfig = { isEnabled: () => true }
+        const { uploadedIds } = cloud()
+        a.loadFromFirebase = async () => ({ data: [{ id: 'c1', receptionNumber: '5', syncedAt: 1 }], fromCache: false })
+        await a.loadYearData('2026')
+        expect(stored().map(l => l.id).sort()).toEqual(['c1', 'k'])
+        expect(uploadedIds()).toEqual(['k'])
     })
 })
 
@@ -101,42 +330,15 @@ describe('설정 창 Firestore 마이그레이션 — 만든 id를 로컬에도 
         expect(db.batch).not.toHaveBeenCalled()
         expect(localStorage.getItem(KEY)).toBe(before)
     })
-})
 
-describe('두 창이 서로의 즉시 쓰기 전에 같은 옛 저장본을 읽었을 때(창 사이 비교-쓰기 경합)', () => {
-    /** b가 a의 쓰기를 아직 못 본 채 읽고 쓴다 — 마지막 쓰기는 b */
-    function race() {
-        localStorage.setItem(KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '2', name: '다른접수', isComplete: false }]))
-        const raw = localStorage.getItem(KEY)
-        const a = manager()
-        a.sampleLogs = a._readStoredLogs(KEY)
-        const realGet = localStorage.getItem.bind(localStorage)
-        const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k) => (k === KEY ? raw : realGet(k)))
-        const b = manager()
-        b.sampleLogs = b._readStoredLogs(KEY)
-        spy.mockRestore()
-        expect(b.sampleLogs[0].id).not.toBe(a.sampleLogs[0].id)
-        return { a, b }
-    }
-
-    it('진 창(a)의 사용자 수정은 충돌로 멈추고, 저장소는 한 건이다', () => {
-        const { a } = race()
-        expect(toggle(a)).toBe(false)
-        expect(stored().filter(l => l.receptionNumber === '1')).toHaveLength(1)
-    })
-
-    it('진 창(a)의 배경 저장도 두 건을 만들지 않는다 — 이긴 쪽 id 하나만 남는다', async () => {
-        const { a, b } = race()
-        a.sampleLogs[0].isComplete = true
-        await a.saveLogs()
-        const ones = stored().filter(l => l.receptionNumber === '1')
-        expect(ones.map(l => l.id)).toEqual([b.sampleLogs[0].id])
-        expect(a.sampleLogs.filter(l => l.receptionNumber === '1')).toHaveLength(1)
-    })
-
-    it('이긴 창(b)은 그대로 저장한다', () => {
-        const { b } = race()
-        expect(toggle(b)).toBe(true)
-        expect(stored().filter(l => l.receptionNumber === '1')).toEqual([expect.objectContaining({ id: b.sampleLogs[0].id, isComplete: true })])
+    it('마이그레이션이 id를 쓴 뒤, 그 전에 읽어 둔 접수 창의 저장은 거부되고 그 id를 읽어 들인다', async () => {
+        localStorage.setItem(KEY, JSON.stringify(legacy))
+        const a = openWindow()
+        window.firebaseConfig = { isEnabled: () => true, getDb: () => null }
+        await window.firestoreDb.migrate('compost', 2026, KEY)
+        const migrated = stored().map(l => l.id)
+        expect(rename(a, '1', '고침')).toBe(false)
+        expect(a.sampleLogs.map(l => l.id)).toEqual(migrated)
+        expect(stored()).toHaveLength(2)
     })
 })

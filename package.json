@@ -57,7 +57,7 @@
     "@types/electron": "^1.4.38",
     "@types/node": "^25.0.2",
     "autoprefixer": "^10.4.24",
-    "concurrently": "^9.2.4",
+    "concurrently": "^9.2.5",
     "electron": "39.8.10",
     "eslint": "^10.4.1",
     "globals": "^17.6.0",
@@ -66,7 +66,7 @@
     "postcss": "^8.5.23",
     "tailwindcss": "^3.4.19",
     "typescript": "^5.9.3",
-    "vite": "^6.4.3",
+    "vite": "^6.4.6",
     "vitest": "^4.1.11",
     "wait-on": "^9.0.4",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
@@ -74,7 +74,7 @@
   "overrides": {
     "protobufjs": "^7.6.5",
     "js-yaml": "^4.3.2",
-    "websocket-driver": "^0.7.5",
+    "websocket-driver": "^0.8.0",
     "tar": "^7.5.22",
     "tmp": "^0.2.7"
   }

@@ -630,7 +630,7 @@ function setupAutoSaveToggle(options) {
  * @param {Object} options - 옵션
  * @param {string} options.moduleKey - 모듈 키
  * @param {Object} options.FileAPI - 파일 API 인스턴스
- * @param {string} options.selectedYear - 현재 선택된 연도
+ * @param {Function} options.getSelectedYear - 누른 시점의 선택 연도
  * @param {Function} options.setWebFileHandle - Web 파일 핸들 setter
  * @param {Function} options.autoSaveCallback - 자동 저장 실행 콜백
  * @param {Function} [options.showToast] - 토스트 메시지 함수
@@ -639,7 +639,7 @@ function setupAutoSaveFolderButton(options) {
     const {
         moduleKey,
         FileAPI,
-        selectedYear,
+        getSelectedYear,
         setWebFileHandle,
         autoSaveCallback,
         showToast
@@ -657,7 +657,7 @@ function setupAutoSaveFolderButton(options) {
             try {
                 const result = await window.electronAPI.selectAutoSaveFolder();
                 if (result.success) {
-                    FileAPI.autoSavePath = await window.electronAPI.getAutoSavePath(moduleKey, selectedYear);
+                    FileAPI.autoSavePath = await window.electronAPI.getAutoSavePath(moduleKey, getSelectedYear());
                     if (showToast) showToast(`저장 폴더가 변경되었습니다:\n${result.folder}`, 'success');
 
                     if (autoSaveToggle && autoSaveToggle.checked) {

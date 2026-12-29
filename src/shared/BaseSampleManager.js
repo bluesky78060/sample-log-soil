@@ -97,8 +97,8 @@ class BaseSampleManager {
             // UI 초기화 (DOM 요소 캐싱)
             this.initUI();
 
-            // 데이터가 있는 연도 찾기
-            this.selectedYear = this.findYearWithData();
+            // 항상 올해를 연다 — 데이터가 있는 연도를 고르면 새해 접수가 작년 대장에 들어간다 (SLS-1-328)
+            this.selectedYear = String(this.getCurrentYear());
             this.syncYearSelects(this.selectedYear);
             this.log('선택된 연도:', this.selectedYear);
 
@@ -165,26 +165,17 @@ class BaseSampleManager {
     }
 
     /**
-     * 데이터가 있는 연도 자동 감지
+     * 연도 없는 옛 키를 올해 대장으로 옮긴다.
+     * 연도별 키가 하나라도 있으면 이미 옮긴 것이다 — 옛 키는 남아 있어 새해마다 다시 복사될 수 있다.
      */
-    findYearWithData() {
-        const currentYear = this.getCurrentYear();
-        // 현재 연도부터 2020년까지 검색
-        for (let year = currentYear; year >= 2020; year--) {
-            const key = this.getStorageKey(year);
-            const data = localStorage.getItem(key);
-            if (data) {
-                try {
-                    const parsed = JSON.parse(data);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        return year.toString();
-                    }
-                } catch (e) {
-                    this.log('JSON 파싱 오류 (무시됨):', key, e.message);
-                }
-            }
+    migrateYearlessData() {
+        const oldData = this.safeParseArray(this.storageKey);
+        if (oldData.length === 0) return;
+        for (let year = this.getCurrentYear(); year >= 2020; year--) {
+            if (localStorage.getItem(this.getStorageKey(year))) return;
         }
-        return currentYear.toString();
+        localStorage.setItem(this.getStorageKey(this.selectedYear), JSON.stringify(oldData));
+        this.log('기존 데이터를 년도별 저장소로 마이그레이션:', oldData.length, '건');
     }
 
     /**

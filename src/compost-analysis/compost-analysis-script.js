@@ -538,17 +538,16 @@
          *    덮어쓰면 모달·목록에서 내린 판정이 지워진다.
          */
         save() {
-            const okResults = window.CompostResultsStore.save(this.year, this.results);
-            const okLogs = this.writeBackToLogs();
-
-            if (!okResults && !okLogs) {
-                window.showToast?.('저장 공간이 부족해 저장하지 못했습니다. 설정에서 오래된 연도의 자료를 정리해 주세요.', 'error');
-            } else if (!okResults) {
+            // 결과를 못 썼으면 대장도 바꾸지 않는다 — 대장의 함수율·부숙도만 바뀌고 결과는 옛 값으로 어긋난다 (SLS-1-326)
+            if (!window.CompostResultsStore.save(this.year, this.results)) {
                 window.showToast?.('저장 공간이 부족해 검정결과가 저장되지 않았습니다.', 'error');
-            } else if (!okLogs) {
+                return false;
+            }
+            const okLogs = this.writeBackToLogs();
+            if (!okLogs) {
                 window.showToast?.('검정결과는 저장됐으나 접수 대장 반영에 실패했습니다.', 'error');
             }
-            return okResults && okLogs;
+            return okLogs;
         }
 
         /**

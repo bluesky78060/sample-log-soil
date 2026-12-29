@@ -101,6 +101,31 @@ test.describe('흙토람: 검정결과 저장 실패 (SLS-1-326)', () => {
         await expect(page.locator('#resultImporterModal')).toBeVisible()
     })
 
+    test('셀 저장이 진행 중일 때 가져오기가 같은 값을 저장하면 그 저장의 실패를 따른다', async ({ page }) => {
+        await open(page)
+        expect(await page.evaluate(() => !!(/** @type {any} */ (window).AnalysisDB?.isReady?.()))).toBe(true)
+        await page.evaluate(() => {
+            const W = /** @type {any} */ (window)
+            // 늦게 실패하는 기본 저장소 — 가져오기가 커밋할 때 셀 저장이 아직 진행 중이다
+            W.AnalysisDB.applyPatch = () => new Promise((_, rej) => setTimeout(() => rej(new Error('합성 IDB 실패')), 400))
+            const m = W.heuktoramManager
+            const key = m.flatRows[0].key
+            m.testResults[key] = { ...(m.testResults[key] || {}), pH: '6.1' }
+            m.saveTestResults() // 셀 입력의 저장
+            const imp = m.resultImporter
+            imp.open()
+            imp._state.preview = {
+                matched: [{ rowKey: key, field: 'pH', newValue: '6.1', oldValue: '', willApply: true }],
+                unmatched: [], warnings: [], stats: { unmatchedRows: 0 }, generation: m._generation,
+            }
+            imp._commit()
+        })
+        await expect(page.locator('.toast', { hasText: '저장하지 못했습니다' }).first()).toBeVisible()
+        await page.waitForTimeout(300)
+        expect(await toastText(page)).not.toContain('저장 완료')
+        await expect(page.locator('#resultImporterModal')).toBeVisible()
+    })
+
     test('결과 가져오기 — 저장되면 알리고 창을 닫는다 (대조)', async ({ page }) => {
         await open(page)
         await page.evaluate(() => {
@@ -224,5 +249,19 @@ test.describe('퇴비 검정결과 화면: 저장 실패 (SLS-1-326)', () => {
         await expect(page.locator('.toast', { hasText: '저장되지 않았습니다' }).first()).toBeVisible()
         expect(await toastText(page)).not.toContain('저장 완료')
         await expect(page.locator('#resultImporterModal')).toBeVisible()
+    })
+
+    test('셀 편집 — 결과를 못 쓰면 대장의 함수율도 바꾸지 않는다', async ({ page }) => {
+        await open(page)
+        await failSetItem(page, '^compostTestResults_')
+        const ok = await page.evaluate(() => {
+            const p = /** @type {any} */ (window).compostAnalysisPage
+            p.handleCellEdit('c1', 'moisture', '40')
+            return p.save()
+        })
+        expect(ok).toBe(false)
+        await expect(page.locator('.toast', { hasText: '저장되지 않았습니다' }).first()).toBeVisible()
+        const logs = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || '[]'), `compostSampleLogs_${YEAR}`)
+        expect(logs[0].moisture).toBe('')
     })
 })

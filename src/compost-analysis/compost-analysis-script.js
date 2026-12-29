@@ -462,7 +462,8 @@
                 }
             }
 
-            if (applied > 0) this.save();
+            // 못 썼으면 save()가 알렸다 — 붙여넣었다고 알리지 않는다 (SLS-1-326)
+            if (applied > 0 && !this.save()) return;
 
             if (skipped > 0) {
                 window.showToast?.(
@@ -519,7 +520,7 @@
                 if (!this.results[k]) this.results[k] = {};
                 this.results[k].testDate = value;
             });
-            this.save();
+            if (!this.save()) return;
             window.showToast?.(
                 value ? `${keys.length}건에 검사일자를 적용했습니다.` : `${keys.length}건의 검사일자를 지웠습니다.`,
                 'success'

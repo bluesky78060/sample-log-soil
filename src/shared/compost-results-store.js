@@ -51,5 +51,25 @@
         }
     }
 
-    window.CompostResultsStore = { load, save, key };
+    /**
+     * 결과 한 건을 넣기 전 값으로 되돌린다 — 결과를 쓴 뒤 대장을 못 써 한쪽만 남지 않게 (SLS-1-326).
+     * 저장소를 다시 읽어 그 건만 바꾼다. 지금 값이 이번에 쓴 값(written)이 아니면 그새 다른 창이 쓴 것이라 건드리지 않는다.
+     * @param {string|number} year @param {string} id @param {Object|undefined} prev 없던 결과면 undefined
+     * @param {string} written 이번에 쓴 그 결과의 JSON
+     * @returns {'reverted'|'skipped'|'failed'}
+     */
+    function revertOne(year, id, prev, written) {
+        try {
+            const map = JSON.parse(localStorage.getItem(key(year)) || '{}') || {};
+            if (JSON.stringify(map[id]) !== written) return 'skipped';
+            if (prev === undefined) delete map[id]; else map[id] = prev;
+            localStorage.setItem(key(year), JSON.stringify(map));
+            return 'reverted';
+        } catch (e) {
+            (window.logger?.error || console.error)('퇴·액비 검사 결과 되돌리기 실패:', e);
+            return 'failed';
+        }
+    }
+
+    window.CompostResultsStore = { load, save, revertOne, key };
 })();

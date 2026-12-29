@@ -83,13 +83,15 @@ describe('매니저 래퍼 — 저장소에 위임한다', () => {
         expect(S().load('2026').c1.maturity).toBe('부숙후기')
     })
 
-    it('10. 저장 실패(quota)에도 캐시는 갱신된다 — 방금 입력한 값이 사라져 보이지 않도록', () => {
+    // SLS-1-326: 실패하면 창과 입력이 남는다 — 못 쓴 값을 캐시하면 다시 연 모달이 저장된 것처럼 보여 준다
+    it('10. 저장 실패(quota)면 캐시를 바꾸지 않는다', () => {
         const m = createManager('2026')
+        m._cachedCompostResults = { c1: { moisture: '10' } }
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
             const e = new Error('quota'); e.name = 'QuotaExceededError'; throw e
         })
         m.saveAllCompostTestResults({ c1: { moisture: '99' } })
-        expect(m._cachedCompostResults.c1.moisture).toBe('99')
+        expect(m._cachedCompostResults.c1.moisture).toBe('10')
     })
 
     // 코드리뷰 MAJOR-1: 반환값을 버리면 quota 실패에도 "저장되었습니다"가 뜬다.

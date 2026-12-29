@@ -154,7 +154,7 @@
          * @param {(rowKey:string, field:string, value:any) => void} cfg.syncToSiblings
          * @param {(row:Object) => Array} [cfg.getSiblingRows]  - 저장 시 함께 바뀌는 행 (SLS-1-312)
          * @param {(row:Object) => string} [cfg.bundleOf]       - 행의 묶음 id, 아니면 ''
-         * @param {() => void} cfg.saveTestResults
+         * @param {() => (boolean|void|Promise<boolean|void>)} cfg.saveTestResults false(또는 false 로 풀리는 Promise) = 못 썼다, 안내는 저장 쪽이 띄웠다
          * @param {() => number} [cfg.getGeneration]         - 행을 다시 짠 횟수, 미리보기와 다르면 저장하지 않는다
          * @param {() => void} [cfg.rerender]                - 저장 후 화면 재렌더 콜백
          * @param {Object} [cfg.headerAliases]               - 헤더 별칭 추가/덮어쓰기 (SLS-1-205)
@@ -1248,7 +1248,7 @@
         // ============================================================
         _commit() {
             const p = this._state.preview;
-            if (!p) return;
+            if (!p || this._committing) return;
             // 미리보기 뒤 다른 창의 수정으로 행이 다시 짜였으면 미리보기의 행 키는 옛 자리다 (SLS-1-314)
             if (p.generation !== this.cfg.getGeneration?.()) {
                 this._recomputePreview();
@@ -1273,12 +1273,21 @@
                 }
                 applied++;
             }
-            save();
+            const saved = save();
             this.cfg.rerender?.();
-
-            window.showToast?.(`✅ ${applied}셀 저장 완료${p.stats.unmatchedRows > 0 ? ` (미매칭 ${p.stats.unmatchedRows}건)` : ''}`,
-                'success');
-            this.close();
+            const session = this._state; // open()이 새로 갈아 끼운다 — 기다리는 사이 다시 연 창은 닫지 않는다
+            // 못 썼으면 성공을 알리지도 창을 닫지도 않는다 (SLS-1-326)
+            const done = (ok) => {
+                this._committing = false;
+                if (ok === false) return;
+                window.showToast?.(`✅ ${applied}셀 저장 완료${p.stats.unmatchedRows > 0 ? ` (미매칭 ${p.stats.unmatchedRows}건)` : ''}`,
+                    'success');
+                if (this._state === session) this.close();
+            };
+            if (saved && typeof saved.then === 'function') {
+                this._committing = true;
+                saved.then(done, () => done(false));
+            } else done(saved);
         }
 
         // ============================================================

@@ -386,6 +386,14 @@ class BaseSampleManager {
         return given;
     }
 
+    /**
+     * 저장소를 직접 읽는 다른 창(흙토람·퇴비 검정결과)에 넘기기 전에 메모리에만 있는 id를 먼저 쓴다 (SLS-1-326).
+     * 안 쓰면 그 창은 넘긴 id를 못 찾고, ID 없는 접수끼리 결과 키가 같아진다. false = 못 썼다(안내·다시 읽기는 commitLogChange가)
+     */
+    _persistMemoryIds() {
+        return !this._memoryOnlyIds || this.commitLogChange(this.beginLogChange());
+    }
+
     /** 로컬에 써지기 전의 id(_giveMemoryIds)를 단 기록을 뺀다 — 클라우드에 먼저 올리면 다음에 읽는 창이 같은 접수에 다른 id를 붙여 두 건이 된다 */
     _withoutMemoryOnlyIds(logs) {
         const ids = this._memoryOnlyIds;

@@ -438,9 +438,10 @@ class HeuktoramManager {
                 this.testResults[row.key].testDate = testDate;
                 this.writeToSiblings(row.key, 'testDate', testDate);
             }
-            this.saveTestResults();
+            const n = this.flatRows.length;
+            const saved = this.saveTestResults();
             this.render();
-            if (window.showToast) window.showToast(`검정일이 전체 ${this.flatRows.length}건에 적용되었습니다.`, 'info');
+            saved.then(ok => ok && window.showToast?.(`검정일이 전체 ${n}건에 적용되었습니다.`, 'info'));
         });
 
         // 검정일 일괄 삭제
@@ -454,9 +455,10 @@ class HeuktoramManager {
                 this.writeToSiblings(row.key, 'testDate', '');
             }
             if (this.bulkTestDateInput) this.bulkTestDateInput.value = '';
-            this.saveTestResults();
+            const n = this.flatRows.length;
+            const saved = this.saveTestResults();
             this.render();
-            if (window.showToast) window.showToast(`검정일이 전체 ${this.flatRows.length}건에서 삭제되었습니다.`, 'info');
+            saved.then(ok => ok && window.showToast?.(`검정일이 전체 ${n}건에서 삭제되었습니다.`, 'info'));
         });
 
         // 일괄 적용
@@ -622,6 +624,8 @@ class HeuktoramManager {
      * 통째로 덮어쓰면 다른 창(토양 접수 수정)이 옮겨 둔 결과를 이 창의 옛 값이 되돌린다.
      * 다른 창이 그사이 바꿨으면 다시 불러온 뒤 입력을 새 자리에 다시 얹는다(_reapplyAfterConflict).
      * 동기 호출 호환을 위해 inner는 fire-and-forget, 저장끼리는 순서대로 잇는다.
+     * @returns {Promise<boolean>} 이번 입력과 진행 중이던 앞 저장을 모두 썼는지 — false 면 안내는 여기서 띄웠다.
+     *   바뀐 칸이 없어도 앞 저장이 진행 중이면 그 성패를 따른다 — 같은 값이 그 저장에 실려 있다 (SLS-1-326)
      */
     saveTestResults(attempt = 0) {
         const R = window.SoilResultRemap;
@@ -639,7 +643,7 @@ class HeuktoramManager {
         }
         const copied = new Map([...(this._copiedFields || [])].filter(([k]) => k in expected));
         this._copiedFields = new Map();
-        if (Object.keys(expected).length === 0) return;
+        if (Object.keys(expected).length === 0) return this._pendingOk || Promise.resolve(true);
         const year = this.selectedYear;
         const layout = this._layout;
         // 다음 저장이 이 저장을 기준으로 삼도록 바로 갱신한다 — 실패하면 다시 불러와 되돌린다
@@ -647,9 +651,10 @@ class HeuktoramManager {
         if (this._unsettled) { // 접수와 표지가 어긋났을 수 있어 새 자리를 셈할 수 없다
             this._afterRejectedSave(year, { expected, patch, layout, attempt, copied, rebase: false,
                 reason: '다른 창의 접수 저장이 끝나지 않아' });
-            return;
+            return Promise.resolve(false);
         }
         const logsRaw = this._logsRaw;
+        let saved = false;
         this._saveChain = (this._saveChain || Promise.resolve())
             .then(async () => {
                 // 읽은 뒤 접수가 바뀌어 쓰려는 행 키가 다른 작물을 가리키면 쓰지 않는다.
@@ -667,7 +672,7 @@ class HeuktoramManager {
                 return R.commit(year, window.AnalysisDB?.isReady?.() ? 'idb' : 'ls', { ...expected, [R.LAYOUT_KEY]: layout }, patch);
             })
             .then((res) => {
-                if (res.ok) return;
+                if (res.ok) { saved = true; return; }
                 if (!res.conflict) {
                     (window.logger?.error || console.error)('검정 결과 저장 실패:', res.error);
                     window.showToast?.('검정 결과를 저장하지 못했습니다. 다시 불러옵니다.', 'error');
@@ -677,7 +682,15 @@ class HeuktoramManager {
                 // 체인 밖에서 — 다시 읽기는 이 체인이 끝나기를 기다린다
                 this._afterRejectedSave(year, { expected, patch, layout, attempt, copied, rebase: res.rebase !== false });
             })
-            .catch((e) => (window.logger?.error || console.error)('검정 결과 저장 실패:', e));
+            .catch((e) => {
+                (window.logger?.error || console.error)('검정 결과 저장 실패:', e);
+                window.showToast?.('검정 결과를 저장하지 못했습니다.', 'error');
+            });
+        const mine = this._saveChain.then(() => saved);
+        const all = this._pendingOk ? Promise.all([this._pendingOk, mine]).then(([a, b]) => a && b) : mine;
+        this._pendingOk = all;
+        all.then(() => { if (this._pendingOk === all) this._pendingOk = null; });
+        return all;
     }
 
     /**
@@ -1424,11 +1437,9 @@ class HeuktoramManager {
             }
         }
 
-        this.saveTestResults();
-
-        if (window.showToast && pastedCount > 0) {
-            window.showToast(`${pastedCount}개 셀에 데이터를 붙여넣었습니다.`, 'success');
-        }
+        this.saveTestResults().then(ok => {
+            if (ok && pastedCount > 0) window.showToast?.(`${pastedCount}개 셀에 데이터를 붙여넣었습니다.`, 'success');
+        });
     }
 
     /**
@@ -1550,12 +1561,9 @@ class HeuktoramManager {
             applied++;
         }
 
-        this.saveTestResults();
+        const saved = this.saveTestResults();
         this.render();
-
-        if (window.showToast) {
-            window.showToast(`${applied}건에 일괄 적용했습니다.`, 'success');
-        }
+        saved.then(ok => ok && window.showToast?.(`${applied}건에 일괄 적용했습니다.`, 'success'));
     }
 
     // ========================================

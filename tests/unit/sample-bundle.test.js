@@ -216,7 +216,7 @@ describe('흙토람 결과 복사 (실제 HeuktoramManager.syncToSiblings)', () 
             rec('x', '5', { groupId: 'G2', sampleBundleId: 'B2' }), rec('y', '9', { groupId: 'G2', sampleBundleId: 'B2' })],
         new Set(['a']))
         Object.assign(m, { bulkTestDateInput: { value: '2027-05-01' }, bulkUsageCodeSelect: { value: '2' },
-            saveTestResults: () => {}, render: () => {} })
+            saveTestResults: () => Promise.resolve(true), render: () => {} })
         m.selectedKeys = new Set([keyOf(m, 'a')])
         m.applyBulkValues()
         expect(['a', 'b', 'x', 'y'].map(id => m.testResults[keyOf(m, id)]?.usageCode)).toEqual(['2', '2', undefined, undefined])
@@ -229,7 +229,7 @@ describe('흙토람 결과 복사 (실제 HeuktoramManager.syncToSiblings)', () 
             const clearBtn = document.createElement('button')
             clearBtn.id = 'clearTestDateBtn'
             document.body.appendChild(clearBtn)
-            Object.assign(m, { bulkTestDateInput: input, saveTestResults: () => {}, render: () => {} })
+            Object.assign(m, { bulkTestDateInput: input, saveTestResults: () => Promise.resolve(true), render: () => {} })
             m.bindEvents()
             return { m, input, clearBtn }
         }

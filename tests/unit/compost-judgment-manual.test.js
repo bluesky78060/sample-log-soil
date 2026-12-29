@@ -16,6 +16,7 @@ beforeAll(async () => {
     // SLS-1-205: COMPOST_FIELDS/MATURITY_ORDER가 compost-fields.js로 이동했다.
     // 정적 getter 위임이라 로드 순서에 결합되지는 않지만, 호출 시점에는 있어야 한다.
     await import('../../src/shared/compost-fields.js')
+    await import('../../src/shared/compost-results-store.js')
     await import('../../src/compost/compost-script.js')
 })
 
@@ -44,7 +45,7 @@ function createManager(log) {
     m.saveLogs = vi.fn(function () { this._lastWriteFailure = null })   // 저장 성공 (commitLogChange 계약)
     m.filterAndRenderLogs = vi.fn()
     m.updateRecordCount = vi.fn()
-    m.saveAllCompostTestResults = vi.fn()
+    m.saveAllCompostTestResults = vi.fn(() => true)
     m.loadAllCompostTestResults = () => ({})
     return m
 }
@@ -131,14 +132,19 @@ describe('자동 판정 제거 — 판정은 검사자가 직접 (SLS-1-202)', (
 describe('접수 대장을 못 쓰면 검정결과도 대장과 어긋나지 않는다 (SLS-1-325)', () => {
     const failingSave = function () { this._lastWriteFailure = { ok: false, reason: 'conflict', conflicts: [] } }
 
-    it('분석 저장: 대장 쓰기가 거부되면 검정결과 저장소에 쓰지 않고 창을 남긴다', () => {
+    // SLS-1-326: 결과를 먼저 쓰고, 대장을 못 쓰면 그 결과를 되돌린다 — 끝 상태는 「검정결과도 대장도 그대로」
+    it('분석 저장: 대장 쓰기가 거부되면 방금 쓴 검정결과를 되돌리고 창을 남긴다', () => {
         setupDom({ judgment: 'pass', moisture: '50', maturity: '부숙중기' })
         const m = createManager(compostLog())
+        const proto = window.CompostSampleManager.prototype
+        m.saveAllCompostTestResults = proto.saveAllCompostTestResults
+        m.loadAllCompostTestResults = proto.loadAllCompostTestResults
         m.saveLogs = vi.fn(failingSave)
         m.saveCompostAnalysis()
-        expect(m.saveAllCompostTestResults).not.toHaveBeenCalled()
+        expect(JSON.parse(localStorage.getItem('compostTestResults_2026'))).toEqual({})
         expect(m.sampleLogs[0].testResult).toBeUndefined()
         expect(m._caLogId).toBe('c1')
+        expect(m.showToast.mock.calls.map(c => c[0]).join('\n')).not.toContain('분석결과가 저장되었습니다')
     })
 
     it('판정 토글: 대장 쓰기가 거부되면 검정결과를 대장이 지금 가진(다른 창의) 판정으로 맞춘다', () => {

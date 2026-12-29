@@ -2754,6 +2754,7 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 검정결과 조회 버튼
         const compostAnalysisViewBtn = document.getElementById('compostAnalysisViewBtn');
         if (compostAnalysisViewBtn) compostAnalysisViewBtn.addEventListener('click', () => {
+            if (!this._persistMemoryIds()) return;
             const selectedIds = Array.from(document.querySelectorAll('.row-checkbox:checked')).map(cb => cb.dataset.id).filter(Boolean);
             // SLS-1-205: 라벨 인쇄·흙토람과 동일한 "setItem → 이동" 패턴 — quota 상태에서
             // throw하면 버튼이 아무 반응 없이 죽는다(SLS-1-198이 고친 양식). 실패를 알리고 중단한다.
@@ -3059,33 +3060,34 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 앱이 값을 덮어쓰지 않는다(빈 값을 그대로 저장하는 SLS-1-196 계약과도 일치).
         // 항목별 기준 초과 표시(checkCompostFieldStatus)는 참고용으로 유지된다.
 
+        // 결과를 먼저 쓴다 — 못 쓰면 대장도 건드리지 않고 창과 입력을 남긴다 (SLS-1-326)
+        const prev = allResults[logId];
+        allResults[logId] = result;
+        if (!this.saveAllCompostTestResults(allResults)) {
+            this.showToast('저장 공간이 부족해 분석결과를 저장하지 못했습니다. 입력은 그대로 두었습니다. 오래된 연도의 데이터를 정리한 뒤 다시 저장해 주세요.', 'error');
+            return;
+        }
+
         // 접수 데이터에 함수율/부숙도 동기화
         // SLS-1-196: 빈 값도 그대로 반영한다(judgment와 대칭) — `if (result.moisture)`면 지운 함수율이 화면에 남는다.
         const change = this.beginLogChange();
         log.moisture = result.moisture ?? '';
         log.maturity = result.maturity ?? '';
         log.testResult = result.judgment || '';
-        // 대장을 먼저 쓴다 — 못 쓰면 검정결과도 쓰지 않고 창을 남긴다. 결과→대장 동기화가 없어 결과만 들어가면 계속 어긋난다 (SLS-1-325)
-        if (!this.commitLogChange(change)) return;
-        allResults[logId] = result;
-        const stored = this.saveAllCompostTestResults(allResults);
+        if (!this.commitLogChange(change)) {
+            // 대장을 못 썼다(안내는 commitLogChange가) — 결과만 남으면 대장 판정과 계속 어긋난다. 그새 다른 창이 쓴 결과면 두고 알린다
+            const reverted = window.CompostResultsStore.revertOne(this.selectedYear, logId, prev, JSON.stringify(result));
+            this._cachedCompostResults = null;
+            if (reverted !== 'reverted') {
+                this.showToast('분석결과는 저장됐지만 접수 목록에는 반영하지 못했습니다. 결과와 접수 판정을 확인한 뒤 다시 저장해 주세요.', 'warning');
+            }
+            return;
+        }
 
         document.getElementById('compostAnalysisModal')?.classList.add('hidden');
         this._caLogId = null;
         this.filterAndRenderLogs();
-
-        // SLS-1-204 코드리뷰 MAJOR-1: 저장 실패(quota 등)에 성공 토스트를 띄우면 안 된다.
-        //   함수율·부숙도·판정 3개는 log에 실려 saveLogs()의 SLS-1-198 경로(클라우드·자동저장)로
-        //   살아남지만, 검정결과 저장소에만 있는 검사일자·구리·아연·염분은 어디에도 남지 않는다.
-        //   검정결과는 Firestore 동기화가 없어(SLS-1-204) 구제 경로가 localStorage뿐이다.
-        if (stored) {
-            this.showToast('분석결과가 저장되었습니다.', 'success');
-        } else {
-            this.showToast(
-                '저장 공간이 부족해 검정결과가 저장되지 않았습니다. 즉시 JSON 저장으로 백업해 주세요.',
-                'error'
-            );
-        }
+        this.showToast('분석결과가 저장되었습니다.', 'success');
     }
 
     // === 데이터 저장/로드 ===
@@ -3111,10 +3113,10 @@ class CompostSampleManager extends window.BaseSampleManager {
      *   반환값을 버리면 quota 실패에도 "저장되었습니다"가 뜬다(코드리뷰 MAJOR-1).
      */
     saveAllCompostTestResults(results) {
-        // 저장 실패(quota 등)에도 캐시는 갱신한다 — 화면에 보이는 값과 메모리 상태를
-        // 일치시켜야 사용자가 방금 입력한 내용이 사라진 것처럼 보이지 않는다.
-        this._cachedCompostResults = results;
-        return window.CompostResultsStore.save(this.selectedYear, results);
+        // 써진 뒤에만 캐시한다 — 못 쓴 값을 캐시하면 다시 연 모달이 저장된 것처럼 보여 준다 (SLS-1-326)
+        const ok = window.CompostResultsStore.save(this.selectedYear, results);
+        if (ok) this._cachedCompostResults = results;
+        return ok;
     }
 
     // newYear는 쓰지 않는다 — base가 this.selectedYear를 이미 설정한 뒤 호출한다.

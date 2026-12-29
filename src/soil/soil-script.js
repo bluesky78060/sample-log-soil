@@ -6126,6 +6126,7 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 흙토람 내보내기 버튼 (별도 창으로 열기)
         const heuktoramBtn = document.getElementById('heuktoramBtn');
         if (heuktoramBtn) heuktoramBtn.addEventListener('click', () => {
+            if (!this._persistMemoryIds()) return;
             const selectedIds = this.getSelectedIds();
             // SLS-1-198: labelPrintData와 동일한 "setItem → 이동" 패턴 — quota 상태에서
             // throw하면 흙토람 창 열기가 아무 반응 없이 죽는다. 실패를 알리고 중단한다.

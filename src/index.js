@@ -8,6 +8,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 const { isDevServerReachable, isDevNavigationAllowed } = require('./dev-server-probe');
+const { createFileAccess } = require('./file-access');
 
 /**
  * 최소 .env 로더 (dotenv 의존성 없이 동작)
@@ -138,119 +139,17 @@ const ipcRateLimiter = (() => {
     };
 })();
 
-/**
- * 허용된 경로인지 검증 (Path Traversal 방지)
- * realpath를 사용하여 심볼릭 링크 해석 후 실제 경로 확인
- * @param {string} filePath - 검증할 파일 경로
- * @returns {{valid: boolean, resolvedPath?: string, error?: string}} 검증 결과
- */
-async function validateFilePath(filePath) {
-    if (!filePath || typeof filePath !== 'string') {
-        return { valid: false, error: '유효하지 않은 파일 경로입니다.' };
-    }
+// 시료 종을 추가하면 여기도 — 빠지면 자동저장이 거부된다
+const ALLOWED_TYPES = ['soil', 'compost'];
 
-    // 추가 보안 검사
-    // 1. Null 바이트 검사
-    if (filePath.includes('\0')) {
-        return { valid: false, error: '잘못된 파일 경로입니다. (null byte detected)' };
-    }
-
-    // 2. 상대 경로 요소 검사 (정규화 전) - 더 엄격한 검사
-    const dangerousPatterns = [
-        '../', '..\\', // 기본 상대 경로
-        '..%2F', '..%5C', // URL 인코딩된 상대 경로
-        '%2e%2e%2f', '%2e%2e%5c', // URL 인코딩된 점
-        '..%252f', '..%255c', // 이중 인코딩
-        '/../', '/..\\', // 절대 경로 내 상대 경로
-        '\\..\\'  // Windows UNC 경로
-    ];
-
-    for (const pattern of dangerousPatterns) {
-        if (filePath.toLowerCase().includes(pattern.toLowerCase())) {
-            return { valid: false, error: '상대 경로 패턴이 감지되었습니다.' };
-        }
-    }
-
-    // 3. URL 인코딩 감지 및 차단
-    if (/%[0-9a-fA-F]{2}/.test(filePath)) {
-        return { valid: false, error: 'URL 인코딩된 경로는 허용되지 않습니다.' };
-    }
-
-    // 4. 파일명 유효성 검사 - 위험한 문자만 차단
-    const basename = path.basename(filePath);
-    const invalidFilenameChars = /[<>:"|?*\x00-\x1f\\]/;
-    if (basename && invalidFilenameChars.test(basename)) {
-        return { valid: false, error: '파일명에 허용되지 않은 문자가 포함되어 있습니다.' };
-    }
-
-    // 허용된 디렉토리 목록
-    const allowedDirs = [
-        app.getPath('userData'),      // 앱 데이터 폴더
-        app.getPath('documents'),     // 문서 폴더
-        app.getPath('downloads'),     // 다운로드 폴더
-        app.getPath('desktop'),       // 바탕화면
-
-        // 특정 하위 폴더만 허용
-        path.join(app.getPath('documents'), 'SampleLog'),
-        path.join(app.getPath('downloads'), 'SampleLog')
-    ];
-
-    // 사용자가 설정한 자동저장 폴더도 허용 경로에 추가
-    try {
-        const settings = loadSettings();
-        if (settings.autoSaveFolder) {
-            allowedDirs.push(settings.autoSaveFolder);
-        }
-    } catch (e) {
-        // 설정 로드 실패 시 무시
-    }
-
-    try {
-        // 경로를 절대 경로로 변환
-        const absolutePath = path.resolve(filePath);
-
-        // PER-10: 비동기 I/O로 전환 (메인 스레드 블로킹 방지)
-        let realPath;
-        try {
-            await fs.promises.access(absolutePath);
-            realPath = await fs.promises.realpath(absolutePath);
-        } catch {
-            // 파일이 없으면 부모 디렉토리 확인
-            const parentDir = path.dirname(absolutePath);
-            try {
-                await fs.promises.access(parentDir);
-                const realParent = await fs.promises.realpath(parentDir);
-                realPath = path.join(realParent, path.basename(absolutePath));
-            } catch {
-                realPath = absolutePath;
-            }
-        }
-
-        // 정규화된 실제 경로가 허용된 디렉토리 내부인지 확인
-        const allowedChecks = await Promise.all(allowedDirs.map(async (allowedDir) => {
-            try {
-                let realAllowedDir;
-                try {
-                    await fs.promises.access(allowedDir);
-                    realAllowedDir = await fs.promises.realpath(allowedDir);
-                } catch {
-                    realAllowedDir = allowedDir;
-                }
-                return realPath.startsWith(realAllowedDir + path.sep) || realPath === realAllowedDir;
-            } catch {
-                return false;
-            }
-        }));
-
-        if (!allowedChecks.some(Boolean)) {
-            return { valid: false, error: '허용되지 않은 경로입니다.' };
-        }
-
-        return { valid: true, resolvedPath: realPath };
-    } catch (error) {
-        return { valid: false, error: '경로 검증 중 오류가 발생했습니다.' };
-    }
-}
+const fileAccess = createFileAccess({
+    p: path,
+    realpath: fs.promises.realpath,
+    isLink: async (f) => (await fs.promises.lstat(f)).isSymbolicLink(),
+    sampleTypes: ALLOWED_TYPES,
+    getUserData: () => app.getPath('userData'),
+    getAutoSaveFolder: () => loadSettings().autoSaveFolder
+});
 
 /**
  * 한글 메뉴 템플릿 생성
@@ -673,7 +572,7 @@ ipcMain.handle('open-heuktoram', makePopupWindowHandler({
 ipcMain.handle('save-file-dialog', async (event, options) => {
     const result = await dialog.showSaveDialog(mainWindow, {
         title: options.title || '파일 저장',
-        defaultPath: options.defaultPath || '',
+        defaultPath: path.basename(String(options.defaultPath || '')),   // 폴더는 사용자가 고른다
         filters: options.filters || [
             { name: 'JSON Files', extensions: ['json'] },
             { name: 'All Files', extensions: ['*'] }
@@ -681,6 +580,7 @@ ipcMain.handle('save-file-dialog', async (event, options) => {
     });
 
     if (!result.canceled && result.filePath) {
+        fileAccess.approve('write', result.filePath);
         return result.filePath;
     }
     return null;
@@ -698,6 +598,7 @@ ipcMain.handle('open-file-dialog', async (event, options) => {
     });
 
     if (!result.canceled && result.filePaths.length > 0) {
+        fileAccess.approve('read', result.filePaths[0]);
         return result.filePaths[0];
     }
     return null;
@@ -710,7 +611,7 @@ ipcMain.handle('write-file', async (event, filePath, content) => {
             return { success: false, error: '요청이 너무 빈번합니다. 잠시 후 다시 시도하세요.' };
         }
         // 경로 검증
-        const validation = await validateFilePath(filePath);
+        const validation = await fileAccess.check('write', filePath);
         if (!validation.valid) {
             console.warn(`[보안] 파일 쓰기 거부: ${filePath} - ${validation.error}`);
             return { success: false, error: validation.error };
@@ -731,7 +632,7 @@ ipcMain.handle('read-file', async (event, filePath) => {
             return { success: false, error: '요청이 너무 빈번합니다. 잠시 후 다시 시도하세요.' };
         }
         // 경로 검증
-        const validation = await validateFilePath(filePath);
+        const validation = await fileAccess.check('read', filePath);
         if (!validation.valid) {
             console.warn(`[보안] 파일 읽기 거부: ${filePath} - ${validation.error}`);
             return { success: false, error: validation.error };
@@ -747,6 +648,7 @@ ipcMain.handle('read-file', async (event, filePath) => {
         const content = await fs.promises.readFile(validation.resolvedPath, 'utf8');
         return { success: true, content };
     } catch (error) {
+        if (error.code === 'ENOENT') return { success: false, notFound: true, error: '파일이 없습니다.' };
         console.error('[read-file] 오류:', error.message);
         return { success: false, error: '파일 읽기 중 오류가 발생했습니다.' };
     }
@@ -793,7 +695,7 @@ function loadSettings() {
 
             // autoSaveFolder 경로 검증
             if (validated.autoSaveFolder && typeof validated.autoSaveFolder === 'string') {
-                if (validated.autoSaveFolder.includes('..') || validated.autoSaveFolder.includes('\0')) {
+                if (validated.autoSaveFolder.split(/[\\/]/).includes('..') || validated.autoSaveFolder.includes('\0')) {
                     console.warn('[Settings] autoSaveFolder 경로 조작 감지:', validated.autoSaveFolder);
                     delete validated.autoSaveFolder;
                 }
@@ -826,7 +728,6 @@ function saveSettings(settings) {
 // 자동 저장 경로 가져오기 (타입별, 연도별로 다른 파일명 사용)
 ipcMain.handle('get-auto-save-path', async (event, type, year) => {
     // M-3: type/year 파라미터 검증
-    const ALLOWED_TYPES = ['soil', 'compost'];
     if (type && (typeof type !== 'string' || !ALLOWED_TYPES.includes(type))) {
         throw new Error(`허용되지 않는 시료 타입: ${type}`);
     }
@@ -870,7 +771,9 @@ ipcMain.handle('select-auto-save-folder', async () => {
     const selectedFolder = result.filePaths[0];
     const settings = loadSettings();
     settings.autoSaveFolder = selectedFolder;
-    saveSettings(settings);
+    if (!saveSettings(settings)) {
+        return { success: false, error: '자동 저장 폴더 설정을 저장하지 못했습니다.' };
+    }
 
     // 선택한 폴더 경로와 전체 경로 모두 반환
     const defaultFileName = 'auto-save.json';
@@ -974,12 +877,6 @@ ipcMain.handle('save-auth-file', async (event, content) => {
 
         const authFilePath = getAuthFilePath();
 
-        // 경로 검증 추가 (defense-in-depth)
-        const validation = await validateFilePath(authFilePath);
-        if (!validation.valid) {
-            return { success: false, error: validation.error };
-        }
-
         fs.writeFileSync(authFilePath, content, { encoding: 'utf8', mode: 0o600 });
         console.log('[AuthFile] 저장 완료:', authFilePath);
         return { success: true };
@@ -1046,12 +943,6 @@ ipcMain.handle('select-auth-file', async () => {
         if (stat.size > 10240) {
             return { success: false, error: '파일이 너무 큽니다 (최대 10KB). 올바른 인증 파일인지 확인하세요.' };
         }
-        // 선택된 파일 경로 검증
-        const pathValidation = await validateFilePath(selectedPath);
-        if (!pathValidation.valid) {
-            return { success: false, error: pathValidation.error };
-        }
-
         const content = fs.readFileSync(selectedPath, 'utf8');
 
         // JSON 유효성 검사

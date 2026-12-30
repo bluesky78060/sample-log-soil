@@ -205,10 +205,12 @@ test.describe('A1 — 복원 경로도 로드와 같이 옮긴다 (electron PR #
             const W = /** @type {any} */ (window);
             const m = W.soilManager;
             W.isElectron = true;
-            m.FileAPI = { ...(m.FileAPI || {}), autoSavePath: '/tmp/합성' };
-            m.sampleLogs = [];
-            W.loadFromAutoSaveFile = async () => [log];
-            await m.loadAutoSaveForSelectedYear();
+            m.FileAPI = {
+                autoSavePath: `/tmp/auto-save-soil-${m.selectedYear}.json`,
+                updateAutoSavePath: async () => {}, loadAutoSave: async () => [log], autoSave: async () => true
+            };
+            localStorage.removeItem(`soilSampleLogs_${m.selectedYear}`);
+            await m.loadYearData(m.selectedYear);
         }, legacy());
         await migrated(page);
         expect((await stored(page))[0]).toMatchObject({ own: ['고추'], sub: ['깨'] });

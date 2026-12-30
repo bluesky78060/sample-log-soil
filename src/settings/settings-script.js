@@ -1,11 +1,15 @@
+import { collectExport, collectYearInventory, purgeYearData } from './year-data.js';
+
 // Firebase 설정 저장 키 (firebase-config.js의 FIREBASE_CONFIG_KEY와 동일 값)
 const SETTINGS_FIREBASE_KEY = 'firebase_config';
 // 데이터 마이그레이션·전체 내보내기 대상 (SLS-1-192: 퇴비 추가)
 // ⚠️ 여기에 빠진 시료 종은 백업/내보내기에서 조용히 제외된다. 사용자는 백업했다고 믿고
 //    PC 교체·캐시 정리를 하므로 누락 = 데이터 유실이다. 시료 종 추가 시 반드시 함께 갱신할 것.
 const SAMPLE_TYPES = [
-    { key: 'soil', name: '토양', icon: '🌱', storagePrefix: 'soilSampleLogs' },
-    // extraKeys: 시료 로그와 별개로 저장되는 부속 데이터. 전체 내보내기(백업)에만 포함한다.
+    { key: 'soil', name: '토양', icon: '🌱', storagePrefix: 'soilSampleLogs',
+      extraKeys: ['soilTestResults'], purgeKeys: ['soilResultMirrorStale', 'soilResultMove'] },
+    // extraKeys: 시료 로그와 별개로 저장되는 부속 데이터. 전체 내보내기와 연도 삭제에 포함한다.
+    // purgeKeys: 내보낼 자료는 아니지만 연도 삭제 때 함께 지울 표시.
     // Firestore 마이그레이션 경로(storageManager.migrate)는 시료 타입 기준이라 여기에 넣으면
     // 잘못된 컬렉션에 기록되므로 제외한다. 검정결과는 compost-script가 자체 동기화한다.
     { key: 'compost', name: '가축분뇨퇴비', icon: '🐄', storagePrefix: 'compostSampleLogs',
@@ -522,34 +526,25 @@ document.getElementById('migrateAllBtn').addEventListener('click', async () => {
 });
 
 // 전체 데이터 내보내기
-document.getElementById('exportAllBtn').addEventListener('click', () => {
-    const currentYear = new Date().getFullYear();
-    const allData = {};
+document.getElementById('exportAllBtn').addEventListener('click', async () => {
+    const { data, broken, resultsFailed } = await collectExport(SAMPLE_TYPES);
+    if (Object.keys(data).length === 0 && !resultsFailed) {
+        alert('이 PC에 내보낼 자료가 없습니다.');
+        return;
+    }
 
-    SAMPLE_TYPES.forEach(type => {
-        const storageKey = `${type.storagePrefix}_${currentYear}`;
-        const data = localStorage.getItem(storageKey);
-        if (data) {
-            try { allData[type.key] = JSON.parse(data); } catch (e) { console.error(`${type.key} 파싱 오류:`, e); }
-        }
-        // 부속 데이터(예: 퇴비 검정결과) — 빠지면 사용자가 백업했다고 믿고 PC를 교체할 때
-        // 해당 데이터만 조용히 사라진다 (SLS-1-195)
-        (type.extraKeys || []).forEach(prefix => {
-            const extraKey = `${prefix}_${currentYear}`;
-            const extraData = localStorage.getItem(extraKey);
-            if (extraData) {
-                try { allData[prefix] = JSON.parse(extraData); } catch (e) { console.error(`${prefix} 파싱 오류:`, e); }
-            }
-        });
-    });
-
-    const blob = new Blob([JSON.stringify(allData, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sample-log-backup-${currentYear}.json`;
+    a.download = `sample-log-backup-all-${new Date().toLocaleDateString('sv-SE')}.json`;
     a.click();
     URL.revokeObjectURL(url);
+
+    const warnings = [];
+    if (broken.length > 0) warnings.push(`읽을 수 없는 자료가 있어 원문 그대로 담았습니다: ${broken.join(', ')}`);
+    if (resultsFailed) warnings.push('토양 검정결과 저장소를 읽지 못했습니다. 검정결과가 빠졌거나 최신이 아닐 수 있습니다.');
+    if (warnings.length > 0) alert(`내보낸 파일을 확인해 주세요.\n\n${warnings.join('\n')}`);
 });
 
 // ========================================
@@ -768,7 +763,6 @@ queueMicrotask(() => checkAuthFileStatus());
 // 연도별 데이터 삭제 (보관 기한 3년)
 // ========================================
 const YEAR_PURGE_RETENTION = 3;          // 보관 연수
-const YEAR_PURGE_MIN_YEAR = 2020;        // 조회 시작 연도 (마이그레이션 로직과 동일 기준)
 // SLS-1-195: 토양 전용 상수(YEAR_PURGE_PREFIX/YEAR_PURGE_SAMPLE_TYPE)를 제거하고
 // SAMPLE_TYPES에서 파생한다.
 // ⚠️ 이 삭제 기능은 보존기한 준수 목적이며, 퇴비 레코드는 성명·생년월일·법인번호·연락처·주소를
@@ -779,31 +773,6 @@ const YEAR_PURGE_MIN_YEAR = 2020;        // 조회 시작 연도 (마이그레�
 /** 삭제 대상 임계 연도(이 연도 이하가 삭제 대상). 예: 2026년 → 2023 */
 function getYearPurgeThreshold() {
     return new Date().getFullYear() - YEAR_PURGE_RETENTION;
-}
-
-/** 연도별 보유 현황 수집(건수 0인 연도는 제외) */
-function collectYearInventory() {
-    const currentYear = new Date().getFullYear();
-    const threshold = getYearPurgeThreshold();
-    const rows = [];
-    for (let year = YEAR_PURGE_MIN_YEAR; year <= currentYear; year++) {
-        // 전 시료 종 합산 — 한 종이라도 데이터가 있으면 그 연도는 삭제 대상 목록에 올라야 한다
-        let count = 0;
-        for (const type of SAMPLE_TYPES) {
-            const raw = localStorage.getItem(`${type.storagePrefix}_${year}`);
-            if (!raw) continue;
-            try {
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) count += parsed.length;
-            } catch (e) {
-                console.error(`${type.storagePrefix}_${year} 파싱 오류:`, e);
-            }
-        }
-        if (count > 0) {
-            rows.push({ year, count, deletable: year <= threshold, isCurrent: year === currentYear });
-        }
-    }
-    return rows;
 }
 
 /** 선택 합계 갱신 + 삭제 버튼 활성/비활성 */
@@ -822,7 +791,7 @@ function updateYearPurgeSelection() {
 }
 
 /** 연도별 삭제 목록 렌더 */
-function renderYearPurgeList() {
+async function renderYearPurgeList() {
     const list = document.getElementById('yearPurgeList');
     const info = document.getElementById('yearPurgeThresholdInfo');
     if (!list) return;
@@ -831,7 +800,7 @@ function renderYearPurgeList() {
     const threshold = getYearPurgeThreshold();
     if (info) info.textContent = `(${currentYear}년 기준 ${threshold}년 이전 자료)`;
 
-    const rows = collectYearInventory();
+    const rows = await collectYearInventory(SAMPLE_TYPES);
     list.innerHTML = '';
 
     if (rows.length === 0) {
@@ -843,7 +812,11 @@ function renderYearPurgeList() {
         return;
     }
 
-    rows.sort((a, b) => a.year - b.year).forEach(({ year, count, deletable, isCurrent }) => {
+    rows.forEach(({ year, count, results, broken }) => {
+        const deletable = year <= threshold;
+        const label = [`${count.toLocaleString('ko-KR')}건`,
+            results > 0 && `검정결과 ${results.toLocaleString('ko-KR')}건`,
+            broken && '읽을 수 없는 자료 있음'].filter(Boolean).join(' · ');
         const rowLabel = document.createElement('label');
         rowLabel.style.cssText = 'display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.75rem; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;' +
             (deletable ? ' background: #fef2f2; border-color: #fecaca;' : ' background: #f8fafc;');
@@ -852,6 +825,7 @@ function renderYearPurgeList() {
         cb.type = 'checkbox';
         cb.dataset.year = String(year);
         cb.dataset.count = String(count);
+        cb.dataset.label = label;
         cb.checked = deletable;            // 삭제 대상은 기본 선택
         cb.disabled = !deletable;          // 보관 기간 내 연도는 보호(실수 삭제 방지)
         if (deletable) cb.addEventListener('change', updateYearPurgeSelection);
@@ -862,7 +836,7 @@ function renderYearPurgeList() {
 
         const countText = document.createElement('span');
         countText.style.cssText = 'flex: 1; color: #475569; font-size: 0.9rem;';
-        countText.textContent = `${count.toLocaleString('ko-KR')}건`;
+        countText.textContent = label;
 
         rowLabel.appendChild(cb);
         rowLabel.appendChild(yearText);
@@ -874,7 +848,7 @@ function renderYearPurgeList() {
             badge.style.cssText = 'font-size: 0.72rem; font-weight: 600; color: #dc2626; background: #fee2e2; padding: 0.15rem 0.5rem; border-radius: 999px;';
             badge.textContent = '3년 경과 · 삭제 권장';
             rowLabel.appendChild(badge);
-        } else if (isCurrent) {
+        } else if (year === currentYear) {
             const badge = document.createElement('span');
             badge.className = 'year-purge-current-badge';
             badge.style.cssText = 'font-size: 0.72rem; font-weight: 600; color: #2563eb; background: #dbeafe; padding: 0.15rem 0.5rem; border-radius: 999px;';
@@ -888,49 +862,6 @@ function renderYearPurgeList() {
     updateYearPurgeSelection();
 }
 
-/** 단일 연도 데이터 삭제: Firestore → localStorage → 자동저장 파일 순. 반환: {cloud} */
-async function purgeYearData(year) {
-    let cloudDeleted = 0;
-
-    // 전 시료 종을 순회한다 (SLS-1-195). 한 종이라도 빠지면 "삭제 완료" 안내 후 데이터가 남는다.
-    for (const type of SAMPLE_TYPES) {
-        // 1) Firestore 컬렉션 비우기 (클라우드 사용 시)
-        if (window.firestoreDb?.isEnabled?.()) {
-            try {
-                const docs = await window.firestoreDb.getAll(type.key, year);
-                for (const doc of docs) {
-                    if (doc && doc.id != null) {
-                        await window.firestoreDb.delete(type.key, year, doc.id);
-                        cloudDeleted++;
-                    }
-                }
-            } catch (e) {
-                console.error(`${year}년 ${type.name} 클라우드 삭제 오류:`, e);
-                throw new Error(`${year}년 ${type.name} 클라우드 삭제 중 오류: ${e.message}`);
-            }
-        }
-
-        // 2) localStorage 제거 — 부속 데이터(extraKeys)까지 함께 지운다.
-        //    검정결과를 남겨두면 삭제된 시료의 연도별 결과만 잔존한다.
-        localStorage.removeItem(`${type.storagePrefix}_${year}`);
-        (type.extraKeys || []).forEach(prefix => localStorage.removeItem(`${prefix}_${year}`));
-
-        // 3) Electron 자동저장 파일 비우기 (best-effort — 실패해도 진행)
-        //    주의: window.isElectron은 file-api.js에서만 노출되며 설정 페이지는 미로드 → 모듈 최상위 isElectron(line 12) 사용.
-        //    이 비우기를 건너뛰면 해당 시료 페이지 재진입 시 잔존 auto-save 파일에서 삭제분이 부활함.
-        if (isElectron && window.electronAPI?.getAutoSavePath && window.electronAPI?.writeFile) {
-            try {
-                const path = await window.electronAPI.getAutoSavePath(type.key, year);
-                if (path) await window.electronAPI.writeFile(path, '[]');
-            } catch (e) {
-                console.warn(`${year}년 ${type.name} 자동저장 파일 정리 실패(무시):`, e);
-            }
-        }
-    }
-
-    return { cloud: cloudDeleted };
-}
-
 /** 선택 연도 일괄 삭제 (2단계 확인) */
 async function purgeSelectedYears() {
     const list = document.getElementById('yearPurgeList');
@@ -942,17 +873,18 @@ async function purgeSelectedYears() {
 
     const targets = checked.map(cb => ({
         year: parseInt(cb.dataset.year, 10),
-        count: parseInt(cb.dataset.count, 10) || 0
+        count: parseInt(cb.dataset.count, 10) || 0,
+        label: cb.dataset.label
     })).sort((a, b) => a.year - b.year);
     const totalCount = targets.reduce((s, t) => s + t.count, 0);
-    const detail = targets.map(t => `· ${t.year}년 (${t.count.toLocaleString('ko-KR')}건)`).join('\n');
+    const detail = targets.map(t => `· ${t.year}년 (${t.label})`).join('\n');
 
     // 1단계: 내용 확인
-    if (!confirm(`다음 연도의 자료를 영구 삭제합니다.\n\n${detail}\n\n총 ${totalCount.toLocaleString('ko-KR')}건\n삭제한 자료는 복구할 수 없습니다. 계속하시겠습니까?`)) {
+    if (!confirm(`다음 연도의 자료를 영구 삭제합니다.\n\n${detail}\n\n접수 총 ${totalCount.toLocaleString('ko-KR')}건\n삭제한 자료는 복구할 수 없습니다. 계속하시겠습니까?`)) {
         return;
     }
     // 2단계: 오삭제 방지 — '삭제' 입력
-    const typed = prompt(`삭제를 확정하려면 아래에 '삭제'라고 입력하세요.\n(연도 ${targets.map(t => t.year).join(', ')} · 총 ${totalCount.toLocaleString('ko-KR')}건)`);
+    const typed = prompt(`삭제를 확정하려면 아래에 '삭제'라고 입력하세요.\n(연도 ${targets.map(t => t.year).join(', ')} · 접수 총 ${totalCount.toLocaleString('ko-KR')}건)`);
     if (typed === null) return;
     if (typed.trim() !== '삭제') { alert('입력이 일치하지 않아 취소되었습니다.'); return; }
 
@@ -968,7 +900,7 @@ async function purgeSelectedYears() {
     let succeededCount = 0; // 실제 삭제 성공한 연도의 건수만 합산(부분 실패 시 과대 보고 방지)
     for (const t of targets) {
         try {
-            const { cloud } = await purgeYearData(t.year);
+            const { cloud } = await purgeYearData(SAMPLE_TYPES, t.year);
             cloudTotal += cloud;
             succeeded.push(t.year);
             succeededCount += t.count;
@@ -979,11 +911,11 @@ async function purgeSelectedYears() {
 
     btn.textContent = originalText;
     if (refreshBtn) refreshBtn.disabled = false;
-    renderYearPurgeList(); // 목록 갱신(버튼 상태도 재계산)
+    await renderYearPurgeList(); // 목록 갱신(버튼 상태도 재계산)
 
     let msg = '';
     if (succeeded.length > 0) {
-        msg += `삭제 완료: ${succeeded.join(', ')}년 (총 ${succeededCount.toLocaleString('ko-KR')}건`;
+        msg += `삭제 완료: ${succeeded.join(', ')}년 (접수 총 ${succeededCount.toLocaleString('ko-KR')}건`;
         msg += cloudTotal > 0 ? `, 클라우드 ${cloudTotal.toLocaleString('ko-KR')}건 포함)` : ')';
     }
     if (failed.length > 0) {

@@ -180,7 +180,7 @@ describe('가져오기 경로의 동의 값 (SLS-1-309)', () => {
             m.parseFormattedNumber = (v) => Number(String(v).replace(/,/g, '')) || 0
             m.setupExcelImport()
             const vals = { farmName: '가나농장', name: '홍길동', phoneNumber: '01012345678' }
-            const rec = cfg.buildRecord((k) => vals[k] || '', () => '', { date: '2026-07-01', now: 'n' }, 0)
+            const rec = cfg.buildRecord((k) => vals[k] || '', () => '', { date: '2026-07-01', now: 'n' }, 0, () => '')
             expect(rec.heuktoramOptionalConsent).toBe('N')
         } finally {
             delete globalThis.ExcelImportManager

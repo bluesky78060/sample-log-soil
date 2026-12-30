@@ -380,10 +380,11 @@ function updateAutoSaveStatus(status) {
  * @param {string} options.moduleName - 모듈 이름 (한글)
  * @param {Object} options.FileAPI - 파일 API 인스턴스
  * @param {string} options.currentYear - 현재 연도
+ * @param {Function} [options.showToast] - 토스트 메시지 함수
  * @param {Function} [options.log] - 로그 함수
  */
 async function initAutoSave(options) {
-    const { moduleKey, moduleName, FileAPI, currentYear, log = console.log } = options;
+    const { moduleKey, moduleName, FileAPI, currentYear, showToast, log = console.log } = options;
 
     const autoSaveToggle = document.getElementById('autoSaveToggle');
     const folderSelectedKey = `${moduleKey}AutoSaveFolderSelected`;
@@ -428,6 +429,8 @@ async function initAutoSave(options) {
                             }
                             updateAutoSaveStatus('active');
                             log(`📁 ${moduleName} 자동 저장 폴더 설정됨:`, result.folder);
+                        } else if (!result.canceled && showToast) {
+                            showToast('폴더 선택에 실패했습니다.', 'error');
                         }
                     } catch (error) {
                         (window.logger?.error || console.error)('폴더 선택 오류:', error);
@@ -454,31 +457,6 @@ async function initAutoSave(options) {
             updateAutoSaveStatus('pending');
         }
     }
-}
-
-/**
- * 자동 저장 파일에서 데이터 로드
- * @param {Object} FileAPI - 파일 API 인스턴스
- * @param {Function} [log] - 로그 함수
- * @returns {Promise<Array|null>} 로드된 데이터 또는 null
- */
-async function loadFromAutoSaveFile(FileAPI, log = console.log) {
-    if (!window.isElectron || !FileAPI.autoSavePath) return null;
-
-    try {
-        const content = await FileAPI.loadAutoSave();
-        if (content) {
-            const parsed = JSON.parse(content);
-            const loadedData = parsed.data || parsed;
-            if (Array.isArray(loadedData) && loadedData.length > 0) {
-                log('📂 자동 저장 파일에서 데이터 로드:', loadedData.length, '건');
-                return loadedData;
-            }
-        }
-    } catch (error) {
-        (window.logger?.error || console.error)('자동 저장 파일 로드 오류:', error);
-    }
-    return null;
 }
 
 /**
@@ -585,7 +563,7 @@ function setupAutoSaveToggle(options) {
                 // Electron: 자동 저장 경로 사용
                 localStorage.setItem(enabledKey, 'true');
                 updateAutoSaveStatus('active');
-                if (autoSaveCallback) await autoSaveCallback();
+                if (autoSaveCallback && await autoSaveCallback() === false) return; // 못 썼다 — 상태 표시와 안내는 저장 쪽이 했다
                 if (showToast) showToast('자동 저장이 활성화되었습니다.', 'success');
             } else {
                 // Web: 파일 선택 다이얼로그
@@ -782,7 +760,7 @@ function generateUUID() {
  * @param {Object} options.FileAPI - 파일 API 인스턴스
  * @param {string} options.filePrefix - 파일명 접두사 (예: 'soil-samples', '토양중금속')
  * @param {Function} [options.showToast] - 토스트 메시지 함수
- * @returns {Promise<boolean>} 저장 성공 여부
+ * @returns {Promise<boolean|null>} 저장 성공 여부 (null = 사용자가 취소)
  */
 async function saveJSON(options) {
     const { sampleType, data, FileAPI, filePrefix, showToast } = options;
@@ -806,6 +784,8 @@ async function saveJSON(options) {
 
     if (success && showToast) {
         showToast('JSON 파일이 저장되었습니다.', 'success');
+    } else if (success === false && showToast) {
+        showToast('파일을 저장하지 못했습니다. 저장 위치를 확인하고 다시 시도해 주세요.', 'error');
     }
 
     return success;
@@ -937,7 +917,11 @@ function setupElectronLoadHandler(options) {
 
     buttonElement.addEventListener('click', async () => {
         const content = await FileAPI.openFile();
-        if (!content) return;
+        if (content === null) return; // 취소
+        if (content === false) {
+            if (showToast) showToast('파일을 열지 못했습니다.', 'error');
+            return;
+        }
 
         try {
             const parsed = JSON.parse(content);
@@ -1020,7 +1004,6 @@ window.SampleUtils = {
     // 자동 저장
     updateAutoSaveStatus,
     initAutoSave,
-    loadFromAutoSaveFile,
     performAutoSave,
     setupAutoSaveToggle,
     setupAutoSaveFolderButton,

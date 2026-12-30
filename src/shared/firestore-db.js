@@ -143,16 +143,16 @@ async function getDocument(sampleType, year, docId) {
  * @param {number} year - 연도
  * @param {Object} options - 조회 옵션
  * @param {boolean} options.skipOrder - 정렬 생략 (속도 향상)
- * @returns {Promise<{documents: Array, fromCache: boolean}>} 문서 배열 + 캐시 여부
+ * @returns {Promise<{documents: Array, fromCache: boolean, failed?: boolean}>} 문서 배열 + 캐시 여부. failed = 조회하지 못해 빈 배열이다
  */
 async function getAllDocumentsWithMeta(sampleType, year, options = {}) {
     if (!window.firebaseConfig?.isEnabled()) {
-        return { documents: [], fromCache: false };
+        return { documents: [], fromCache: false, failed: true };
     }
 
     try {
         const db = window.firebaseConfig.getDb();
-        if (!db) return { documents: [], fromCache: false };
+        if (!db) return { documents: [], fromCache: false, failed: true };
 
         const collectionName = getCollectionName(sampleType, year);
         let queryRef = db.collection(collectionName);
@@ -183,7 +183,7 @@ async function getAllDocumentsWithMeta(sampleType, year, options = {}) {
         return { documents: normalizeDataIds(documents), fromCache };
     } catch (error) {
         (window.logger?.error || console.error)('Firestore 전체 조회 실패:', error);
-        return { documents: [], fromCache: false };
+        return { documents: [], fromCache: false, failed: true };
     }
 }
 

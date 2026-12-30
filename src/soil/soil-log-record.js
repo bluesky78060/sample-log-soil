@@ -186,10 +186,37 @@
             : { lotAddress: s, isMountain: false };
     }
 
+    /** 면적 열 머리글의 단위 — 'm2' | 'pyeong' | null(ha 등 다루지 않는 단위). 「평방미터」·「평균」은 평이 아니다 */
+    function areaUnitOfHeader(header) {
+        const h = String(header ?? '').normalize('NFKC').toLowerCase();
+        const other = /(^|[^a-z])ha([^a-z]|$)|km2|헥타르|아르|마지기|단보|\((\d*a|정보?|반|천m2)\)/.test(h);
+        const m2 = /m2|sqm|제곱미터|평방미터/.test(h);
+        const pyeong = /평(수|단위)|(^|[^가-힣]|면적)평(?![가-힣])/.test(h);
+        if (other || (m2 && pyeong)) return null;
+        return pyeong ? 'pyeong' : 'm2';
+    }
+
+    /**
+     * 가져온 면적 칸 해석 (토양·퇴비 공용). 셀에 적힌 단위가 머리글 단위보다 우선한다.
+     * 읽을 수 없으면 추측하지 않고 `bad`로 알린다 — 부르는 쪽이 면적을 비우고 경고한다.
+     * @param {*} raw
+     * @param {'m2'|'pyeong'|null} [headerUnit]
+     * @returns {{area: string, unit: 'm2'|'pyeong', bad: boolean}}
+     */
+    function parseImportArea(raw, headerUnit = 'm2') {
+        const s = String(raw ?? '').normalize('NFKC').trim();
+        if (!s || s === '-') return { area: '0', unit: 'm2', bad: false };
+        const m = /^(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(평|m2|제곱미터|평방미터)?$/i.exec(s);
+        const cellUnit = m && m[2] && (m[2] === '평' ? 'pyeong' : 'm2');
+        const unit = m && (cellUnit || headerUnit);
+        if (!unit) return { area: '', unit: 'm2', bad: true };
+        return { area: String(parseFloat(m[1].replace(/,/g, ''))), unit, bad: false };
+    }
+
     /** 대장 작물 칸(`고추, 배추`) + 면적 칸 → crops. 대장은 ㎡ 합 하나만 내므로 작물별 면적은 되살릴 수 없다 — 합은 첫 작물에 둔다 */
-    function cropsFromImport(cropsDisplay, area) {
-        return cropsFromDisplay({ cropsDisplay, area: (parseFloat(area) || 0).toString() })
-            .map(c => ({ ...c, unit: 'm2' }));
+    function cropsFromImport(cropsDisplay, rawArea, headerUnit) {
+        const { area, unit } = parseImportArea(rawArea, headerUnit);
+        return cropsFromDisplay({ cropsDisplay, area }).map(c => ({ ...c, unit }));
     }
 
     /**
@@ -252,5 +279,6 @@
 
     window.SoilLogRecord = { buildSoilLogRecord, resolveParcelCategory, resolveParcelPurpose,
         cropsFromDisplay, cropSplitCountOf, subLotDisplayNumber, subLotNumberAt,
-        PYEONG_TO_SQM, cropAreaM2, totalAreaM2, splitMountainSuffix, cropsFromImport, registrationParcelView };
+        PYEONG_TO_SQM, cropAreaM2, totalAreaM2, splitMountainSuffix, areaUnitOfHeader, parseImportArea,
+        cropsFromImport, registrationParcelView };
 })();

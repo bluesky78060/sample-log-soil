@@ -250,7 +250,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                         const result = await window.electronAPI.writeFile(filePath, buffer);
                         return result.success;
                     }
-                    return false;
+                    return null; // 취소
                 }
                 return false;
             };
@@ -594,7 +594,7 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     // ========================================
-    // Override: setupYearSelection (extra auto-save logic)
+    // Override: setupYearSelection
     // ========================================
 
     setupYearSelection() {
@@ -604,10 +604,6 @@ class SoilSampleManager extends window.BaseSampleManager {
         const handleYearChange = async (e) => {
             this.syncYearSelects(e.target.value);
             await this.loadYearData(e.target.value);
-            // 로컬 모드에서만 auto-save 로드 (Firebase 모드에서는 로드 안함)
-            if (window.isElectron && this.FileAPI && !window.firebaseConfig?.isEnabled()) {
-                await this.loadAutoSaveForSelectedYear();
-            }
             this.showToast(`${e.target.value}년 데이터를 불러왔습니다.`, 'success');
         };
 
@@ -1302,10 +1298,11 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         // 대장 왕복 (SLS-1-315): ` (산)`은 산 표시로, `고추, 배추`는 작물 둘로 되돌린다
         const { lotAddress, isMountain } = window.SoilLogRecord.splitMountainSuffix(src.lotAddress);
-        const crops = window.SoilLogRecord.cropsFromImport(src.cropsDisplay, src.area);
+        const crops = window.SoilLogRecord.cropsFromImport(src.cropsDisplay, src.area, src.areaUnit);
         const cropsDisplay = crops.map(c => c.name).join(', ') || '-';
-        // 작물명 없이 면적만 온 행은 종전대로 면적을 남긴다
-        const area = (crops.length > 0 ? window.SoilLogRecord.totalAreaM2(crops) : (parseFloat(src.area) || 0)).toString();
+        // 작물명 없이 면적만 온 행도 면적을 남긴다. 읽지 못한 면적은 0이 아니라 빈 값이다 (SLS-1-338)
+        const parsedArea = window.SoilLogRecord.parseImportArea(src.area, src.areaUnit);
+        const area = parsedArea.bad ? '' : window.SoilLogRecord.cropAreaM2(parsedArea).toString();
         const nowISO = new Date().toISOString();
 
         const newLog = {
@@ -1345,7 +1342,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                 // 대장의 하위번호 행을 가져오기가 묶어 넘긴다 (SLS-1-317)
                 subLots: (Array.isArray(src.subLots) ? src.subLots : []).map(lot => ({
                     lotAddress: String(lot.lotAddress || ''),
-                    crops: window.SoilLogRecord.cropsFromImport(lot.cropsDisplay, lot.area)
+                    crops: window.SoilLogRecord.cropsFromImport(lot.cropsDisplay, lot.area, lot.areaUnit)
                 })),
                 crops,
                 category: src.subCategory || '',
@@ -1802,7 +1799,7 @@ class SoilSampleManager extends window.BaseSampleManager {
                         <div class="sub-lot-crop-item">
                             <span class="crop-name">${safeCropName}</span>
                             <div class="crop-area-info">
-                                <span class="crop-area">${formatArea(crop.area)} m²</span>
+                                <span class="crop-area">${formatArea(crop.area)} ${crop.unit === 'pyeong' ? '평' : 'm²'}</span>
                                 <button type="button" class="remove-sublot-crop" data-sublot-index="${idx}" data-crop-index="${cropIdx}">&times;</button>
                             </div>
                         </div>
@@ -5184,49 +5181,6 @@ class SoilSampleManager extends window.BaseSampleManager {
     }
 
     // ========================================
-    // 자동 저장 관련
-    // ========================================
-
-    async autoSaveToFile() {
-        return await SampleUtils.performAutoSave({
-            FileAPI: this.FileAPI,
-            moduleKey: 'soil',
-            data: this.sampleLogs,
-            webFileHandle: this.autoSaveFileHandle,
-            log: (...args) => this.log(...args)
-        });
-    }
-
-    async loadAutoSaveForSelectedYear() {
-        if (!window.isElectron || !this.FileAPI?.autoSavePath || this.sampleLogs.length > 0) return;
-        const autoSaveData = await window.loadFromAutoSaveFile();
-        if (autoSaveData && autoSaveData.length > 0) {
-            this.sampleLogs = autoSaveData;
-            // SLS-1-198: quota 사고의 복구 수단이 quota로 죽는 아이러니 차단 —
-            // 캐싱 실패해도 메모리 반영·렌더는 계속한다
-            this._safeSetYearStorage();
-            this.filterAndRenderLogs();
-            if (this.receptionNumberInput) {
-                this.receptionNumberInput.value = this.generateNextReceptionNumber();
-            }
-            this.log(`${this.selectedYear}년 자동 저장 데이터 로드:`, autoSaveData.length, '건');
-            await this._migrateLegacySubLots(this.selectedYear); // 로드와 같다 — 복원본에도 옛 배정이 있다
-        }
-    }
-
-    /**
-     * SLS-1-198: 복원 경로 전용 — 연도 키 캐싱을 quota로부터 격리.
-     * 플랜 D-8b는 "try/catch + 토스트"였으나 **의도적으로 warn만 남긴다** — 복원 캐싱 실패는
-     * 화면 동작에 무해하고(메모리 데이터가 진실), 초기화 중 토스트는 사용자를 불필요하게
-     * 놀라게 한다. 이 이탈은 코드리뷰 MINOR-7에서 합리적 판단으로 확인됨.
-     */
-    _safeSetYearStorage() {
-        // 그새 다른 창이 쓴 것과 합쳐 쓴다 (SLS-1-325) — 용량 초과는 ok:false로 돌아온다
-        const written = this._writeStoredLogs();
-        if (!written.ok) (window.logger?.warn || console.warn)('복원 데이터 캐싱 실패(무시):', written.reason);
-    }
-
-    // ========================================
     // 헬퍼
     // ========================================
 
@@ -6200,7 +6154,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             getSelectedYear: () => this.selectedYear,
             getWebFileHandle: () => this.autoSaveFileHandle,
             setWebFileHandle: (handle) => { this.autoSaveFileHandle = handle; },
-            autoSaveCallback: () => this.autoSaveToFile(),
+            autoSaveCallback: () => this.startAutoSave(),
             showToast: (msg, type) => this.showToast(msg, type)
         });
 
@@ -6209,7 +6163,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             FileAPI: this.FileAPI,
             getWebFileHandle: () => this.autoSaveFileHandle,
             setWebFileHandle: (handle) => { this.autoSaveFileHandle = handle; },
-            autoSaveCallback: () => this.autoSaveToFile(),
+            autoSaveCallback: () => this.startAutoSave(),
             showToast: (msg, type) => this.showToast(msg, type),
             log: (...args) => this.log(...args)
         });
@@ -6523,21 +6477,6 @@ class SoilSampleManager extends window.BaseSampleManager {
         // 초기 접수번호 설정
         if (this.receptionNumberInput) {
             this.receptionNumberInput.value = this.generateNextReceptionNumber();
-        }
-
-        // 로컬 모드에서만 auto-save 로드 (Firebase 모드에서는 로드 안함)
-        if (window.isElectron && this.FileAPI?.autoSavePath && !window.firebaseConfig?.isEnabled()) {
-            const autoSaveData = await window.loadFromAutoSaveFile();
-            if (autoSaveData && autoSaveData.length > 0 && this.sampleLogs.length === 0) {
-                this.sampleLogs = autoSaveData;
-                this._safeSetYearStorage();   // SLS-1-198: 복원 경로 quota 격리
-                this.log('로컬 모드: 자동 저장 파일에서 데이터 로드됨:', autoSaveData.length, '건');
-                this.filterAndRenderLogs();
-                if (this.receptionNumberInput) {
-                    this.receptionNumberInput.value = this.generateNextReceptionNumber();
-                }
-                await this._migrateLegacySubLots(this.selectedYear);
-            }
         }
 
         this.log('토양 시료 접수 페이지 초기화 완료');

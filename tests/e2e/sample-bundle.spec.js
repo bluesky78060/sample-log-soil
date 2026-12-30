@@ -280,23 +280,14 @@ test.describe('그룹 수정 — 묶음 복원·변경 (SLS-1-312)', () => {
         const legacy = seedRec('a', '5');
         delete legacy.sampleBundleId;
         await openSoil(page, [legacy, seedRec('b', '6', { sampleBundleId: 'K' })]);
-        const out = await page.evaluate(async () => {
-            const w = /** @type {any} */ (window);
-            const sent = { save: [], batch: [] };
-            w.firestoreDb = {
-                isEnabled: () => true,
-                save: async (_t, _y, _id, log) => { sent.save.push(log); return true; },
-                batchSave: async (_t, _y, arr) => { sent.batch.push(...arr); return true; }
+        const out = await page.evaluate(() => {
+            const m = /** @type {any} */ (window).soilManager;
+            return {
+                sent: m.sampleLogs.map((l) => m._forCloud(l)).map((l) => `${l.id}:${'sampleBundleId' in l}:${l.sampleBundleId}`).sort().join(','),
+                local: 'sampleBundleId' in m.sampleLogs.find((l) => l.id === 'a')
             };
-            const m = w.soilManager;
-            m.firebaseSaveRecords(m.sampleLogs);
-            await m.firebaseBatchSync();
-            const pick = (arr) => arr.map((l) => `${l.id}:${'sampleBundleId' in l}:${l.sampleBundleId}`).sort().join(',');
-            return { save: pick(sent.save), batch: pick(sent.batch),
-                local: 'sampleBundleId' in m.sampleLogs.find((l) => l.id === 'a') };
         });
-        expect(out.save).toBe('a:true:,b:true:K');
-        expect(out.batch).toBe('a:true:,b:true:K');
+        expect(out.sent).toBe('a:true:,b:true:K');
         expect(out.local).toBe(false); // 화면의 레코드는 그대로 두고 올리는 사본만 채운다
     });
 

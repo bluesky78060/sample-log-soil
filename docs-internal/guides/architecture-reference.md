@@ -50,8 +50,8 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
 - 사용자가 결과를 믿는 조작(접수·수정·삭제·완료·일괄·가져오기)은 `beginLogChange()` → 메모리 수정 →
   `commitLogChange(change)`가 `false`면 성공 안내·입력 초기화·클라우드 호출을 하지 않는다(메모리는 이미 되돌아가 있다).
   토양은 `persistRecords(records, change)`가 같은 일을 한다.
-- 같은 레코드를 양쪽 창이 고치면 다른 창의 것을 남기고 알린다. 다른 PC(저장소가 따로)는 이 규칙이 닿지 않는다.
-- 「고쳤다」는 업무 값으로 본다 — 키 순서와 `syncedAt`·`updatedAt`(클라우드 동기화가 바꾸는 칸)은 비교에서 뺀다.
+- 같은 레코드를 양쪽 창이 고치면 다른 창의 것을 남기고 알린다. 다른 PC(저장소가 따로)와의 충돌은 아래 보류함이 가린다.
+- 「고쳤다」는 업무 값으로 본다 — 키 순서와 `syncedAt`·`updatedAt`·`cloudAt`(클라우드 동기화가 바꾸는 칸)은 비교에서 뺀다.
 - 목록을 통째로 바꾸는 조작(JSON 「대체」)은 `commitLogChange(change, { replace: true })` — 합치면 다른 창의 새 접수가 남는다.
 - 수정 폼을 여는 곳은 `_rememberEditSnapshot(records)`, 저장은 `absorbStoredLogs({ requireBase: true })` 뒤
   `_editWouldOverwrite(next)`가 참이면 쓰지 않고 알린다 — 연 뒤 들인 다른 창의 변경은 병합이 「이 창이 고쳤다」로 본다.
@@ -63,7 +63,12 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
 - 클라우드에 올리는 경로는 `_withoutMemoryOnlyIds()`를 거친다 — 로컬에 써지기 전의 id가 먼저 올라가면 다음에 읽는 창이 같은 접수에 다른 id를 붙인다.
 - JSON 「추가」(`mergeJSONDataDetailed`)는 이미 있는 id(`String` 비교)를 불러오지 않는다 — 내용이 같으면 건너뛰고, 다르면 지금 것을 두고 건수·접수번호로 알린다.
   새 id 사본으로 더하지 않는다: 사본은 원본과 같은 접수번호·그룹·묶음이라 그룹 수정·흙토람 결과 연동이 원본을 바꾸고, 같은 백업을 다시 추가할 때마다 는다.
-- 기다린 뒤(await) 클라우드에 올리면 시작할 때의 연도를 넘긴다(`firebaseSaveRecords(logs, year)`) — 그사이 연도를 바꿀 수 있다.
+- 기다린 뒤(await) 클라우드에 올리면 시작할 때의 연도를 넘긴다(`_enqueueCloud(year, logs)`) — 그사이 연도를 바꿀 수 있다.
+
+**클라우드 보류함 (SLS-1-339, `src/shared/cloud-outbox.js`)** — 클라우드 설정이 있는 PC 만 쓴다(`_usesCloud()`).
+- 클라우드 쓰기는 `commitLogChange`가 바뀐 접수를 `<module>CloudPending_<연도>`에 넣고 `_flushCloud()`가 올린다. `firestoreDb.save/delete/batchSave`를 직접 부르지 않는다 — 실패분을 잃고, 다른 PC 의 수정을 확인 없이 덮는다.
+- 연도 전체 업로드는 설정의 마이그레이션 단추뿐이다.
+- 올리기 직전에 서버 문서를 읽어 `base`보다 새것이면 클라우드를 남기고 접수번호로 알린다. 레코드를 고치는 새 경로는 `syncedAt`을 지워야 한다(`commitLogChange`는 스스로 한다).
 
 ### Shared Modules (src/shared/)
 
@@ -71,6 +76,7 @@ const AUTO_SAVE_FILE = 'soil-autosave.json';  const AUTO_SAVE_FILE = 'compost-au
 | -------------------------- | ---------------------------------------------- |
 | `BaseSampleManager.js`     | 시료 타입 공통 CRUD 베이스 클래스              |
 | `firestore-db.js`          | Firestore CRUD (compat SDK)                    |
+| `cloud-outbox.js`          | 클라우드 보류함 — 못 올린 수정·삭제와 충돌 판정 |
 | `storage-manager.js`       | 듀얼 스토리지: localStorage + Firestore 싱크   |
 | `excel-import-manager.js`  | 엑셀 가져오기 공통 모듈                        |
 | `file-api.js`              | Electron/Web 파일 시스템 추상화                |

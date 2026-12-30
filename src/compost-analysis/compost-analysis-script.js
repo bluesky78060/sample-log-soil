@@ -17,6 +17,9 @@
  *   이 페이지는 storage-manager·firestore-db를 로드하지 않고 localStorage를 직접 읽는다.
  *   접수 페이지가 아직 클라우드에서 내려받지 않은 연도는 **빈 격자**가 된다.
  */
+import { hasCloudConfig } from '../settings/year-data.js';
+import { enqueue } from '../shared/cloud-outbox.js';
+
 (function () {
     'use strict';
 
@@ -42,6 +45,7 @@
     class CompostAnalysisPage {
         constructor() {
             this.year = '';
+            this.cloudPc = false;   // 클라우드를 쓰는 PC — 대장에 쓴 값을 보류함에도 넣는다 (SLS-1-339)
             this.selectedIds = [];
             this.logs = [];
             this.results = {};
@@ -55,6 +59,7 @@
         }
 
         init() {
+            hasCloudConfig().catch(() => true).then(uses => { this.cloudPc = uses; });
             this.cacheElements();
             this.readHandoff();
             this.loadData();
@@ -609,24 +614,33 @@
             }
             if (!Array.isArray(fresh)) return false;
 
-            let changed = false;
+            const changed = new Set();
             for (const [key, r] of Object.entries(this.dirty)) {
                 // 다른 창에서 삭제됐으면 되살리지 않는다 — 없으면 건너뛴다
                 const src = fresh.find(l => String(l.id) === key);
                 if (!src) continue;
                 if (r.moisture !== undefined && src.moisture !== r.moisture) {
-                    src.moisture = r.moisture; changed = true;
+                    src.moisture = r.moisture; changed.add(src);
                 }
                 if (r.maturity !== undefined && src.maturity !== r.maturity) {
-                    src.maturity = r.maturity; changed = true;
+                    src.maturity = r.maturity; changed.add(src);
                 }
             }
-            if (!changed) {
+            if (changed.size === 0) {
                 this.logs = fresh;   // 변경이 없어도 최신본으로 맞춰 둔다
                 return true;
             }
+            if (this.cloudPc) {
+                const now = new Date().toISOString();
+                for (const l of changed) {
+                    l.updatedAt = now;
+                    delete l.syncedAt;
+                }
+            }
             try {
                 localStorage.setItem(`compostSampleLogs_${this.year}`, JSON.stringify(fresh));
+                // 올리는 것은 접수 창이 한다 — 이 화면에는 Firebase 가 없다. 못 넣어도 다음 로드가 syncedAt 없는 것을 올린다
+                if (this.cloudPc) enqueue('compost', this.year, [...changed].map(l => ({ id: String(l.id), op: 'up', base: l.cloudAt })));
                 this.logs = fresh;
                 return true;
             } catch (e) {

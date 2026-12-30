@@ -1,4 +1,5 @@
 import { hasCloudConfig } from '../settings/year-data.js';
+import { applyOutbox, canonical, enqueue, flushOutbox, hasPending, snapshotBeforeRead } from './cloud-outbox.js';
 
 // ========================================
 // Base Sample Manager 클래스
@@ -50,9 +51,9 @@ class BaseSampleManager {
         this._firebaseCacheMax = 5;       // 메모리 누수 방지: 캐시 보관 연도 상한
         this._cloudSyncFailed = false;       // L2: 클라우드 동기화 실패 상태 (중복 토스트 방지)
         this._localSaveFailed = false;       // SLS-1-198: 직전 saveLogs의 localStorage 기록 실패 여부
-        this._cloudSyncFailedSevere = false; // SLS-1-198: 동시 실패(전면 유실) 경고를 이미 냈는지
+        this._cloudConfigured = false;       // 클라우드 설정이 있는 PC 인가 — init 에서 한 번 판정 (SLS-1-339)
+        this._onlineStartHandler = null;     // 오프라인으로 시작한 창의 online 리스너
         this._retryCloudSyncHandler = null;  // L2: online 복귀 재시도 리스너 참조
-        this.cloudSyncPromise = null;  // Promise-based lock
         this._hashChangeHandler = null;   // destroy()에서 해제하기 위한 핸들러 참조
 
         // PaginationManager 인스턴스
@@ -106,6 +107,7 @@ class BaseSampleManager {
 
             // 선택된 연도의 데이터 로드
             await this.loadYearData(this.selectedYear);
+            this._listenForFirstOnline();
 
             // 이벤트 리스너 설정
             this.setupEventListeners();
@@ -128,6 +130,7 @@ class BaseSampleManager {
      * Firebase 초기화
      */
     async initFirebase() {
+        this._cloudConfigured = await hasCloudConfig().catch(() => true);
         if (window.firebaseConfig?.initialize && !window.firebaseInitialized) {
             try {
                 window.firebaseInitialized = await window.firebaseConfig.initialize();
@@ -145,6 +148,22 @@ class BaseSampleManager {
                 (window.logger?.error || console.error)('Firestore 초기화 에러:', err);
             }
         }
+    }
+
+    /** 오프라인으로 시작한 창 — 연결되면 Firebase 를 초기화하고 클라우드와 합친다 (SLS-1-339) */
+    _listenForFirstOnline() {
+        if (!this._usesCloud() || window.firebaseConfig?.isEnabled()) return;
+        this._onlineStartHandler = async () => {
+            this._onlineStartHandler = null;
+            await this.initFirebase();
+            if (!window.firebaseConfig?.isEnabled()) { this._listenForFirstOnline(); return; }
+            // 로드가 접수번호 칸을 다음 번호로 채운다 — 고치는 중이거나 직접 적은 번호는 돌려놓는다
+            const input = document.getElementById('receptionNumber');
+            const typed = input && (this.editingId || this._isEditing?.() || input.value !== this.generateNextReceptionNumber?.()) ? input.value : null;
+            await this.loadYearData(this.selectedYear);
+            if (typed !== null) input.value = typed;
+        };
+        window.addEventListener('online', this._onlineStartHandler, { once: true });
     }
 
     // ========================================
@@ -248,26 +267,21 @@ class BaseSampleManager {
         });
     }
 
-    /** 키 순서와 무관한 문자열 — 같은 값이면 같다 (JSON.stringify는 키 순서가 바뀌면 다르다) */
-    static _canonical(v) {
-        if (v && typeof v.toJSON === 'function') v = v.toJSON();
-        if (Array.isArray(v)) return `[${v.map(x => (x === undefined ? 'null' : BaseSampleManager._canonical(x))).join(',')}]`;
-        if (v && typeof v === 'object') {
-            const keys = Object.keys(v).filter(k => v[k] !== undefined && typeof v[k] !== 'function').sort();
-            return `{${keys.map(k => `${JSON.stringify(k)}:${BaseSampleManager._canonical(v[k])}`).join(',')}}`;
-        }
-        return JSON.stringify(v) ?? 'null';
-    }
+    static _canonical(v) { return canonical(v); }
 
     /** 병합이 「고쳤다」로 보지 않는 칸 — 클라우드 동기화가 업무 값 없이 바꾸는 것 */
-    static get SYNC_META_KEYS() { return ['syncedAt', 'updatedAt']; }
+    static get SYNC_META_KEYS() { return ['syncedAt', 'updatedAt', 'cloudAt']; }
 
-    /** 업무 값만의 비교 문자열 — id(키가 이미 대조했다)와 동기화 메타데이터를 뺀다 */
+    /**
+     * 업무 값만의 비교 문자열 — id(키가 이미 대조했다)와 동기화 메타데이터를 뺀다.
+     * cropIndex·cropSplitCount 의 null 은 없는 것과 같다 — 업로드 사본이 빈 값을 채운 것이다(soil `_forCloud`)
+     */
     static _body(l) {
         if (!l || typeof l !== 'object') return BaseSampleManager._canonical(l);
         const meta = BaseSampleManager.SYNC_META_KEYS;
         const o = {};
         for (const k of Object.keys(l)) if (k !== 'id' && !meta.includes(k)) o[k] = l[k];
+        for (const k of ['cropIndex', 'cropSplitCount']) if (o[k] === null) delete o[k];
         return BaseSampleManager._canonical(o);
     }
 
@@ -441,6 +455,11 @@ class BaseSampleManager {
             if (guardKeys && conflicts.some(k => guardKeys.has(k))) return { ok: false, reason: 'conflict', conflicts };
             next = merged.logs;
         }
+        if (guardKeys && this._usesCloud()) {
+            // 「클라우드와 같다」 표시를 지운다 — 보류함에 못 써도 다음 로드가 다시 올린다
+            const keys = BaseSampleManager._logKeys(next);
+            next.forEach((l, i) => { if (guardKeys.has(keys[i])) delete l.syncedAt; });
+        }
         // 쓴 문자열(다음 기준)에 ID 없는 접수를 남기지 않는다 — 다른 창이 직접 쓴 ID 없는 기록(설정 창 복원 등)도 여기서 id를 받는다
         this._giveMemoryIds(next);
         const raw = JSON.stringify(next);
@@ -527,7 +546,9 @@ class BaseSampleManager {
         for (const [i, l] of this.sampleLogs.entries()) {
             const k = keys[i];
             seen.add(k);
-            if (before.get(k) !== JSON.stringify(l)) touched.add(k);
+            const raw = before.get(k);
+            // 동기화 표시만 바뀐 것은 고친 것이 아니다 — 조작 도중 끝난 업로드가 표시를 붙인다
+            if (raw === undefined || (raw !== JSON.stringify(l) && BaseSampleManager._body(JSON.parse(raw)) !== BaseSampleManager._body(l))) touched.add(k);
         }
         for (const k of before.keys()) if (!seen.has(k)) touched.add(k);
         return touched;
@@ -549,14 +570,20 @@ class BaseSampleManager {
      * @returns {boolean} 저장소에 써졌는지. false면 메모리는 조작 전(+다른 창의 최신)으로 돌아가 있다
      */
     commitLogChange(change, opts = {}) {
+        const usesCloud = this._usesCloud();
+        if (usesCloud) this._giveMemoryIds(this.sampleLogs);
         const guardKeys = this._changedKeys(change);
+        const cloudAt = usesCloud ? this._refreshCloudAt(change) : null;
         // 비관적으로 시작한다 — saveLogs는 async라 쓰기 전에 던지면 거부된 promise만 남고 실패가 기록되지 않는다
         this._lastWriteFailure = { ok: false, reason: 'error', conflicts: [] };
         this._lastCommitReason = null;
         Promise.resolve(this.saveLogs({ ...(opts.saveOptions || {}), guardKeys, replace: !!opts.replace }))
             .catch(e => (window.logger?.error || console.error)('저장 중 오류:', e));
         const failure = this._lastWriteFailure;
-        if (!failure) return true;
+        if (!failure) {
+            if (usesCloud) this._sendChange(change, guardKeys, cloudAt, !!opts.replace);
+            return true;
+        }
         this._lastCommitReason = failure.reason;
         this._restoreLogChange(change);
         try {
@@ -569,6 +596,83 @@ class BaseSampleManager {
         this.updateRecordCount();
         if (!opts.silent) this._notifyChangeRejected(failure.reason, opts);
         return false;
+    }
+
+    // ========================================
+    // 클라우드 보류함 (SLS-1-339) — 규칙은 cloud-outbox.js
+    // ========================================
+
+    _usesCloud() {
+        return this._cloudConfigured || window.firestoreDb?.isEnabled?.() === true;
+    }
+
+    /**
+     * 폼이 들고 있던 옛 cloudAt 을 지금 값으로 바꾼다 — 그사이 업로드가 끝났으면 옛 값은 자기 업로드와 충돌한다.
+     * @returns {Map<string, Object>} id → 조작 직전의 cloudAt
+     */
+    _refreshCloudAt(change) {
+        const latest = this._storedIfChanged(this.getStorageKey(this.selectedYear)) || [];
+        const map = new Map([...change.list, ...latest].map(l => [String(l?.id), l?.cloudAt]));
+        for (const l of this.sampleLogs) {
+            const at = map.get(String(l?.id));
+            if (at && canonical(at) !== canonical(l.cloudAt)) l.cloudAt = at;
+        }
+        return map;
+    }
+
+    /** 이번 조작이 바꾼 접수를 보류함에 넣고 올린다. 「대체」로 빠진 접수는 클라우드에서 지우지 않는다 */
+    _sendChange(change, guardKeys, cloudAt, replace) {
+        const keys = BaseSampleManager._logKeys(this.sampleLogs);
+        const live = new Map(this.sampleLogs.map(l => [String(l.id), l]));
+        const ids = new Set([
+            ...change.list.filter((_, i) => guardKeys.has(change.keys[i])),
+            ...this.sampleLogs.filter((_, i) => guardKeys.has(keys[i]))
+        ].filter(BaseSampleManager._hasId).map(l => String(l.id)));
+        const gone = replace ? [] : [...ids].filter(id => !live.has(id));
+        this._enqueueCloud(this.selectedYear, [...ids].map(id => live.get(id)).filter(Boolean),
+            gone.map(id => ({ id, op: 'del', base: cloudAt.get(id) })));
+        this._flushCloud();
+    }
+
+    /**
+     * @param {Array<Object>} ups 올릴 레코드 — 로컬에 써진 것만 (올릴 때 저장소에서 다시 읽는다)
+     * @param {Array<Object>} [dels] enqueue 의 삭제 항목
+     */
+    _enqueueCloud(year, ups, dels = []) {
+        if (!this._usesCloud()) return;
+        const ops = this._withoutMemoryOnlyIds(ups).filter(BaseSampleManager._hasId)
+            .map(l => ({ id: String(l.id), op: 'up', base: l.cloudAt }));
+        if (!enqueue(this.moduleKey, year, [...ops, ...dels])) this._handleCloudSyncFailure();
+    }
+
+    /** 보류함의 모든 연도를 올린다. Firebase 가 꺼져 있으면(오프라인 시작) 연결된 뒤의 로드가 올린다 */
+    async _flushCloud() {
+        if (!window.firestoreDb?.isEnabled?.() || !hasPending(this.moduleKey)) return;
+        if (navigator.onLine === false) { this._handleCloudSyncFailure(); return; }
+        const { years, failed, kept, restored } = await flushOutbox(this.moduleKey, this.storageKey, l => this._forCloud(l));
+        years.forEach(y => this._firebaseCache.delete(y));
+        const rerender = kept.length > 0 || restored.length > 0 || !!this._memoryOnlyIds;
+        if (this.absorbStoredLogs({ requireBase: true })) {
+            if (rerender) {
+                this.filterAndRenderLogs();
+                this.updateRecordCount();
+            }
+            this.triggerAutoSave();
+        }
+        if (failed) this._handleCloudSyncFailure();
+        else this._clearCloudSyncFailure();
+        const numbers = (list) => `${list.slice(0, 5).join(', ')}번${list.length > 5 ? ` 외 ${list.length - 5}건` : ''}`;
+        if (kept.length > 0) {
+            this.showToast(`다른 PC에서 먼저 고친 접수 ${numbers(kept)}은 그 내용을 남기고, 이 PC에서 고친 내용은 버렸습니다. 확인한 뒤 필요하면 다시 고쳐 주세요.`, 'warning');
+        }
+        if (restored.length > 0) {
+            this.showToast(`다른 PC에서 고쳤을 수 있는 접수 ${numbers(restored)}은 지우지 않았습니다. 확인한 뒤 필요하면 다시 삭제해 주세요.`, 'warning');
+        }
+    }
+
+    /** 업로드 사본 — 서브클래스가 빠진 필드를 채운다 */
+    _forCloud(log) {
+        return log;
     }
 
     // ========================================
@@ -661,11 +765,8 @@ class BaseSampleManager {
         }));
 
         // 로컬 저장 먼저 (UI 블로킹 방지)
-        // SLS-1-198: quota 초과 시 return하지 않는다. 여기서 끊으면 아래의
-        // Firebase 동기화·자동저장 파일·카운트·onAfterSave 훅이 전부 함께 죽어,
-        // 가장 작은 저장소(5~10MB)의 포화가 사실상 무제한인 나머지 경로까지 도미노로 막았다.
-        // 메모리상 sampleLogs는 최신이므로 클라우드/파일에 올려도 정합성 문제가 없고,
-        // 다음 로드 시 loadYearData의 클라우드 병합이 로컬을 복원한다.
+        // SLS-1-198: quota 초과 시 return하지 않는다 — 끊으면 자동저장 파일·카운트·onAfterSave 훅이 함께 죽는다.
+        // 클라우드는 여기서 올리지 않는다: commitLogChange가 바뀐 접수만 보류함으로 보낸다 (SLS-1-339).
         // 사용자 조작(guardKeys)은 예외 — commitLogChange가 되돌린다 (SLS-1-325).
         this._localSaveFailed = false;
         const written = this._writeStoredLogs({ guardKeys, replace });
@@ -677,34 +778,9 @@ class BaseSampleManager {
         } else {
             this._localSaveFailed = true;
             if (guardKeys) this._lastWriteFailure = written;
-            // stale: 클라우드·파일에도 다른 연도 목록을 올리지 않는다. legacy: 쓰려던 목록은 버려졌다(다시 읽었다)
+            // stale: 파일에도 다른 연도 목록을 쓰지 않는다. legacy: 쓰려던 목록은 버려졌다(다시 읽었다)
             if (guardKeys || written.reason === 'stale' || written.reason === 'legacy') return;
             this._notifyQuotaExceeded();
-        }
-
-        // M-2(레이스) 방어: batchSave의 .then/.catch는 saveLogs 반환 후 정착하므로,
-        // 그 사이 다음 saveLogs가 인스턴스 플래그를 리셋할 수 있다. 이 호출의 상황을
-        // 지역 변수로 캡처해 인자로 전달한다.
-        const localSaveFailed = this._localSaveFailed;
-
-        // Firebase 백그라운드 동기화 (UI 비블로킹 — 실패 시 토스트 + online 재시도)
-        // 주의: batchSave는 실패 시 throw가 아닌 false 반환 → 반환값 검사 필수
-        // 빈 배열은 batchSave가 false를 반환하므로 호출 생략
-        const cloudLogs = this._withoutMemoryOnlyIds(this.sampleLogs);   // 로컬 쓰기가 실패했으면 메모리에만 있는 id가 남아 있다
-        if (window.firestoreDb?.isEnabled() && cloudLogs.length > 0) {
-            window.firestoreDb.batchSave(this.moduleKey, parseInt(this.selectedYear, 10), cloudLogs)
-                .then(ok => {
-                    if (ok) {
-                        this._clearCloudSyncFailure();
-                        this.log('Firebase 동기화 완료:', cloudLogs.length, '건');
-                    } else {
-                        this._handleCloudSyncFailure(localSaveFailed);
-                    }
-                })
-                .catch(err => {
-                    (window.logger?.error || console.error)('Firebase 동기화 실패:', err);
-                    this._handleCloudSyncFailure(localSaveFailed);
-                });
         }
 
         // 자동 저장 트리거
@@ -718,7 +794,7 @@ class BaseSampleManager {
     }
 
     /**
-     * 샘플 삭제 - Firebase 우선
+     * 샘플 삭제 — 클라우드 삭제는 commitLogChange가 보류함으로 보낸다
      * @param {string} id - 삭제할 샘플 ID
      */
     async deleteSample(id) {
@@ -732,18 +808,6 @@ class BaseSampleManager {
         this.filterAndRenderLogs();
         this.showToast('삭제되었습니다.', 'success');
 
-        // Firebase 삭제 (백그라운드 — 실패 시 다음 병합에서 항목이 부활할 수 있으므로 사용자에게 알림)
-        if (window.firestoreDb?.isEnabled()) {
-            window.firestoreDb.delete(this.moduleKey, parseInt(this.selectedYear, 10), String(id))
-                .then(ok => {
-                    if (ok) this.log('Firebase 삭제 완료:', id);
-                    else this._handleCloudSyncFailure();
-                })
-                .catch(err => {
-                    (window.logger?.error || console.error)('Firebase 삭제 실패:', err);
-                    this._handleCloudSyncFailure();
-                });
-        }
         return true;
     }
 
@@ -766,29 +830,18 @@ class BaseSampleManager {
             (window.isElectron
                 ? !!this.FileAPI?.autoSavePath && !this._autoSaveBlocked
                 : (this._webAutoSaveOnSave === true && !!this.autoSaveFileHandle));
-        const cloudBackupAvailable = window.firestoreDb?.isEnabled() === true;
-        return { fileBackupAvailable, cloudBackupAvailable };
+        return { fileBackupAvailable };
     }
 
     /**
      * SLS-1-198: quota 초과 시 실제 상황에 맞는 안내.
-     * @param {Object} [opts]
-     * @param {boolean} [opts.cloudWritesInThisPath=true] - 이 saveLogs 경로가 클라우드에
-     *        직접 올리는지. soil 오버라이드는 업로드를 호출부(firebaseSaveRecords)가 하므로
-     *        false를 넘겨 "클라우드에 동기화됩니다" 문구를 억제한다(과대 판정 방지).
+     * 클라우드는 백업으로 세지 않는다 — 로컬에 써진 접수만 올라간다 (SLS-1-339).
      */
-    _notifyQuotaExceeded({ cloudWritesInThisPath = true } = {}) {
-        const { fileBackupAvailable, cloudBackupAvailable } = this._getBackupAvailability();
-        // 코드리뷰 MAJOR-1: 이미 클라우드 장애를 알고 있으면(_cloudSyncFailed) 클라우드를
-        // 백업으로 세지 않는다 — 네트워크 다운 + quota 동시 상황에서 "클라우드에 기록됩니다"는
-        // 거짓 안심이며, 실제로는 어디에도 저장되지 않는다.
-        const cloud = cloudBackupAvailable && cloudWritesInThisPath && !this._cloudSyncFailed;
-        if (cloud || fileBackupAvailable) {
+    _notifyQuotaExceeded() {
+        if (this._getBackupAvailability().fileBackupAvailable) {
             // 파일 자동저장은 3초 지연 기록이므로 미래형으로 쓴다
-            const dest = cloud && fileBackupAvailable ? '클라우드와 자동저장 파일에'
-                : cloud ? '클라우드에' : '자동저장 파일에';
             this.showToast(
-                `브라우저 저장 공간이 가득 찼습니다. 데이터는 ${dest} 기록됩니다. 설정에서 오래된 연도의 데이터를 정리해 주세요.`,
+                `브라우저 저장 공간이 가득 찼습니다. 데이터는 자동저장 파일에 기록됩니다. 설정에서 오래된 연도의 데이터를 정리해 주세요.`,
                 'warning'
             );
         } else {
@@ -826,50 +879,23 @@ class BaseSampleManager {
 
     /**
      * L2: 클라우드 동기화 실패 처리 — 사용자 알림 + 온라인 복귀 시 1회 자동 재시도
-     * batchSave/delete는 실패 시 false를 반환하므로 호출부에서 이 메서드를 호출한다.
-     * @param {boolean} [localSaveFailed=false] - 같은 저장 시도에서 localStorage 기록도
-     *        실패했는지. SLS-1-198: 인스턴스 플래그가 아니라 **호출 시점에 캡처된 값**을
-     *        받는다 — 비동기 콜백에서 인스턴스 상태를 읽으면 다음 saveLogs가 플래그를
-     *        리셋한 뒤 옛 실패 콜백이 도착하는 인터리브에서 오판한다.
      */
-    _handleCloudSyncFailure(localSaveFailed = false) {
-        // 코드리뷰 MAJOR-1: 중복 방지 가드가 "완만한 실패"(클라우드만) 경고 이후에 도착한
-        // "동시 실패"(전면 유실) 경고까지 삼키면 안 된다 — 심각도 승격은 1회 허용한다.
-        if (this._cloudSyncFailed && !(localSaveFailed && !this._cloudSyncFailedSevere)) return;
-        if (localSaveFailed) this._cloudSyncFailedSevere = true;
+    _handleCloudSyncFailure() {
+        if (this._cloudSyncFailed) return;
         this._cloudSyncFailed = true;
-        if (localSaveFailed) {
-            // 로컬·클라우드 동시 실패 — "이 컴퓨터에 저장되어 있습니다"는 거짓이 된다
-            this.showToast(
-                '저장에 실패했습니다 — 데이터가 아직 어디에도 저장되지 않았습니다. 즉시 JSON 저장으로 내보내 주세요.',
-                'error'
-            );
-        } else {
-            this.showToast(
-                '클라우드 동기화 실패 — 데이터는 이 컴퓨터에 저장되어 있습니다. 온라인 연결 시 자동 재시도합니다.',
-                'error'
-            );
-        }
+        this.showToast(
+            '클라우드 동기화 실패 — 데이터는 이 컴퓨터에 저장되어 있습니다. 온라인 연결 시 자동 재시도합니다.',
+            'error'
+        );
         if (!this._retryCloudSyncHandler) {
             this._retryCloudSyncHandler = () => {
                 this._retryCloudSyncHandler = null;
                 this._cloudSyncFailed = false;
-                // 코드리뷰 MINOR-9: severe도 함께 리셋해야 새 장애 사이클에서 승격이 재허용된다.
-                // (여기서 빠뜨리면 stale severe가 다음 전면 유실 경고를 삼킨다)
-                this._cloudSyncFailedSevere = false;
                 this.log('🔁 온라인 복귀 — 클라우드 동기화 재시도');
-                this._retryCloudSyncAction();
+                this._flushCloud();
             };
             window.addEventListener('online', this._retryCloudSyncHandler, { once: true });
         }
-    }
-
-    /**
-     * L2: online 복귀 시 실행할 재시도 동작 — 서브클래스 오버라이드 지점
-     * (기본: saveLogs가 전체 batchSave를 수행)
-     */
-    _retryCloudSyncAction() {
-        this.saveLogs();
     }
 
     /**
@@ -877,7 +903,6 @@ class BaseSampleManager {
      */
     _clearCloudSyncFailure() {
         this._cloudSyncFailed = false;
-        this._cloudSyncFailedSevere = false;   // SLS-1-198: 다음 장애 사이클에서 승격 재허용
         if (this._retryCloudSyncHandler) {
             window.removeEventListener('online', this._retryCloudSyncHandler);
             this._retryCloudSyncHandler = null;
@@ -909,6 +934,7 @@ class BaseSampleManager {
                     this.log(cacheValid ? ` Firebase 캐시 사용 (${year}년)` : ` Firebase에서 데이터 로드 시작`);
                     // SLS-1-121 (SAMPL-1-80 백포트): firebaseLogs와 함께 fromCache(읽기 신뢰도)도 확보
                     let firebaseLogs, fromCache;
+                    const start = cacheValid ? cacheEntry.start : snapshotBeforeRead(this.moduleKey, yearStorageKey, year);
                     if (cacheValid) {
                         firebaseLogs = cacheEntry.data;
                         fromCache = cacheEntry.fromCache === true;  // 캐시된 응답의 원래 신뢰도 보존
@@ -928,7 +954,7 @@ class BaseSampleManager {
                             if (this._firebaseCache.size >= this._firebaseCacheMax && !this._firebaseCache.has(year)) {
                                 this._firebaseCache.delete(this._firebaseCache.keys().next().value);
                             }
-                            this._firebaseCache.set(year, { data: JSON.parse(JSON.stringify(firebaseLogs)), fromCache, timestamp: Date.now() });
+                            this._firebaseCache.set(year, { data: JSON.parse(JSON.stringify(firebaseLogs)), fromCache, start, timestamp: Date.now() });
                         }
 
                         // 통째 교체 대신 로컬과 스마트 병합(동기화 경로 단일화):
@@ -940,9 +966,10 @@ class BaseSampleManager {
                         const localRaw = localStorage.getItem(yearStorageKey);
                         const localLogs = this._parseStoredLogs(localRaw) || [];
                         const memoryIds = this._giveMemoryIds(localLogs);
+                        const { local, cloud, dirty } = applyOutbox(this.moduleKey, year, localLogs, firebaseLogs, start);
                         const merged = window.SyncUtils?.mergeCloudData
-                            ? window.SyncUtils.mergeCloudData(localLogs, firebaseLogs, { fromCache })
-                            : { data: this.smartMerge(localLogs, firebaseLogs, { allowDeletions: !fromCache }), localOnly: [] };
+                            ? window.SyncUtils.mergeCloudData(local, cloud, { fromCache })
+                            : { data: this.smartMerge(local, cloud, { allowDeletions: !fromCache }), localOnly: [] };
                         const mergedLogs = merged.data;
                         this.sampleLogs = mergedLogs;
                         if (!fromCache) this._cloudListYear = String(year);
@@ -950,20 +977,9 @@ class BaseSampleManager {
                         this._cacheMergedLogs(yearStorageKey, localRaw, mergedLogs, memoryIds);
                         this.log(` Firebase+로컬 병합 결과 저장 (${mergedLogs.length}건, 로컬 ${localLogs.length}건, 로컬전용 ${merged.localOnly.length}건)`);
 
-                        // 보존된 로컬 전용 항목을 클라우드로 재업로드 (전체가 아닌 localOnly만 —
-                        // 전체 재업로드 시 모든 문서의 updatedAt이 갱신되어 타 기기 병합을 교란함)
-                        const localOnly = this._withoutMemoryOnlyIds(merged.localOnly);
-                        if (localOnly.length > 0 && window.firestoreDb?.isEnabled()) {
-                            window.firestoreDb.batchSave(this.moduleKey, parseInt(year, 10), localOnly)
-                                .then(ok => {
-                                    if (ok) {
-                                        this.log(`☁️ 로컬 전용 ${localOnly.length}건 클라우드 업로드 완료`);
-                                        // stale 캐시로 인한 반복 재업로드 방지
-                                        this._firebaseCache.delete(year);
-                                    }
-                                })
-                                .catch((err) => (window.logger?.warn || console.warn)('로컬 전용 항목 재업로드 실패:', err));
-                        }
+                        // 클라우드에 없는 접수와 못 올린 수정만 올린다. 올린 적 있는 접수가 캐시 읽기에서
+                        // 안 보이는 것은 다른 PC 가 지운 것일 수 있다 — 올리지 않는다
+                        this._enqueueCloud(year, [...dirty, ...merged.localOnly.filter(l => !l.syncedAt)]);
                     } else {
                         this.log(` Firebase에 데이터 없음, localStorage 확인`);
                         // Firebase에 데이터가 없으면 localStorage 확인
@@ -999,6 +1015,8 @@ class BaseSampleManager {
             // UI 업데이트 (기본 필터 적용)
             this.filterAndRenderLogs();
             this.updateRecordCount();
+
+            this._flushCloud();
 
             // 다음 접수번호 설정 (서브클래스에서 구현된 경우)
             if (typeof this.generateNextReceptionNumber === 'function') {
@@ -1391,7 +1409,10 @@ class BaseSampleManager {
             window.removeEventListener('online', this._retryCloudSyncHandler);
             this._retryCloudSyncHandler = null;
         }
-        this.cloudSyncPromise = null;
+        if (this._onlineStartHandler) {
+            window.removeEventListener('online', this._onlineStartHandler);
+            this._onlineStartHandler = null;
+        }
 
         // Firebase 캐시/페이지네이션 정리
         this._firebaseCache.clear();

@@ -2,13 +2,13 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 
 // SLS-1-198: localStorage 용량 초과(QuotaExceededError) 시 저장 도미노 중단 회귀 가드
 //
-// 수정 전에는 saveLogs의 quota 분기가 return하여 Firebase batchSave·자동저장 파일·
+// 수정 전에는 saveLogs의 quota 분기가 return하여 자동저장 파일·
 // 카운트·onAfterSave 훅이 전부 함께 죽었다(soil 오버라이드도 동일 버그 복제 보유).
 // 이 파일은 "quota가 나도 나머지 경로는 계속 진행된다"를 양쪽 구현체에 대해 고정한다.
 //
 // 환경 주의:
 // - setup.js가 window.firestoreDb를 isEnabled:false로 고정하므로 클라우드 케이스는
-//   테스트 내에서 반드시 오버라이드해야 한다 (안 하면 batchSave 케이스는 구조적으로 통과 불가).
+//   테스트 내에서 반드시 오버라이드해야 한다.
 // - utils.js를 import하지 않는다 — _warnIfStorageNearFull이 SampleUtils 옵셔널 체이닝으로
 //   자연 스킵되어 setup.js의 localStorage 목(for-in 열거 불가)과 충돌하지 않는 것까지가 계약.
 
@@ -66,16 +66,15 @@ afterEach(() => {
 })
 
 describe('base saveLogs — quota에도 나머지 경로 진행 (퇴비 경로)', () => {
-    it('1. quota에도 Firebase batchSave가 호출된다', async () => {
+    // SLS-1-339: 연도 전체를 올리던 배경 저장은 없어졌다 — 옛 사본이 다른 PC 의 수정을 되돌렸다
+    it('1. 배경 저장은 quota 여부와 무관하게 클라우드에 올리지 않는다', async () => {
         const batchSave = vi.fn().mockResolvedValue(true)
         window.firestoreDb = { isEnabled: () => true, batchSave }
-        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
-
         const m = createBaseManager()
         await m.saveLogs()
-
-        expect(batchSave).toHaveBeenCalledTimes(1)
-        expect(batchSave.mock.calls[0][2]).toHaveLength(1)   // 메모리 최신 상태가 올라감
+        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
+        await m.saveLogs()
+        expect(batchSave).not.toHaveBeenCalled()
     })
 
     it('2. quota에도 triggerAutoSave·onAfterSave·updateRecordCount가 호출된다', async () => {
@@ -137,86 +136,28 @@ describe('soil saveLogs 오버라이드 — quota에도 파일 자동저장 진�
 })
 
 describe('토스트 정직성', () => {
-    it('4. 로컬+클라우드 동시 실패 시 "이 컴퓨터에 저장되어 있습니다"가 나오지 않는다', async () => {
-        const batchSave = vi.fn().mockRejectedValue(new Error('network down'))
-        window.firestoreDb = { isEnabled: () => true, batchSave }
+    it('4. 클라우드가 켜져 있어도 로컬에 못 쓴 저장을 클라우드가 지킨다고 말하지 않는다', async () => {
+        window.firestoreDb = { isEnabled: () => true, batchSave: vi.fn() }
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
-
         const m = createBaseManager()
         await m.saveLogs()
-        await new Promise(r => setTimeout(r, 0))   // batchSave .catch 정착 대기
 
         const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
+        expect(messages).not.toContain('클라우드')
         expect(messages).not.toContain('이 컴퓨터에 저장되어 있습니다')
-        expect(messages).toContain('어디에도 저장되지 않았습니다')
+        expect(messages).toContain('저장되지 않습니다')
     })
 
-    it('4b. 레이스: 저장#2가 성공해도 저장#1의 실패 콜백은 캡처된 상황으로 판단한다', async () => {
-        let rejectFirst
-        const batchSave = vi.fn()
-            .mockImplementationOnce(() => new Promise((_, rej) => { rejectFirst = rej }))
-            .mockResolvedValue(true)
-        window.firestoreDb = { isEnabled: () => true, batchSave }
-
+    it('4d. 클라우드 실패 안내는 한 장애에 한 번, 온라인 복귀 뒤 새 장애에는 다시 나온다', () => {
         const m = createBaseManager()
-        // 저장#1: quota 실패 + 클라우드 in-flight
-        const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
-        await m.saveLogs()
-        // 저장#2: 로컬 성공 → 인스턴스 플래그 리셋
-        spy.mockRestore()
-        await m.saveLogs()
-        expect(m._localSaveFailed).toBe(false)
-        // 이제 저장#1의 클라우드가 실패 정착
-        rejectFirst(new Error('late failure'))
-        await new Promise(r => setTimeout(r, 0))
-
-        const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
-        // 캡처된 localSaveFailed=true가 전달됐으므로 강한 경고여야 한다
-        expect(messages).toContain('어디에도 저장되지 않았습니다')
-    })
-
-    it('4c. 선행 클라우드 장애 후 quota — 클라우드를 백업으로 세지 않고, 전면 유실 경고로 승격된다 (MAJOR-1 회귀)', async () => {
-        // 저장#1: 로컬 성공 + 클라우드 실패 → 완만한 경고, _cloudSyncFailed = true
-        const batchSave = vi.fn().mockRejectedValue(new Error('network down'))
-        window.firestoreDb = { isEnabled: () => true, batchSave }
-        const m = createBaseManager()
-        await m.saveLogs()
-        await new Promise(r => setTimeout(r, 0))
-        expect(m._cloudSyncFailed).toBe(true)
-
-        // 저장#2: 로컬도 quota 실패 = 어디에도 저장되지 않음
-        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
-        await m.saveLogs()
-        await new Promise(r => setTimeout(r, 0))
-
-        const after = m.showToast.mock.calls.map(c => c[0])
-        // quota 토스트가 장애 중인 클라우드를 백업이라고 말하면 안 된다
-        const quotaToast = after.find(t => t.includes('가득 찼') || t.includes('저장되지 않습니다'))
-        expect(quotaToast).toBeDefined()
-        expect(quotaToast).not.toContain('클라우드')
-        // 중복 방지 가드가 전면 유실 경고를 삼키면 안 된다 (심각도 승격 1회 허용)
-        expect(after.join('\n')).toContain('어디에도 저장되지 않았습니다')
-    })
-
-    // 코드리뷰 MINOR-9: online 복귀 핸들러가 _cloudSyncFailed만 되돌리고 severe를 남기면,
-    // stale severe가 다음 장애 사이클의 전면 유실 경고를 삼킨다.
-    it('4d. 온라인 복귀 뒤 새 장애 사이클에서 전면 유실 경고가 다시 나온다 (MINOR-9 회귀)', async () => {
-        const m = createBaseManager()
-        m._retryCloudSyncAction = vi.fn()
-        const severeCount = () =>
-            m.showToast.mock.calls.filter(c => c[0].includes('어디에도 저장되지 않았습니다')).length
-
-        m._handleCloudSyncFailure(true)          // 사이클1: 전면 유실
-        expect(severeCount()).toBe(1)
-        m._handleCloudSyncFailure(true)          // 같은 사이클 중복은 여전히 억제
-        expect(severeCount()).toBe(1)
-
-        window.dispatchEvent(new Event('online')) // 복귀 → 새 장애 사이클 시작
-        expect(m._cloudSyncFailedSevere).toBe(false)
-
-        m._handleCloudSyncFailure(false)         // 사이클2: 클라우드만 실패(완만)
-        m._handleCloudSyncFailure(true)          // 사이클2: 다시 전면 유실 → 승격 재허용
-        expect(severeCount()).toBe(2)
+        const count = () => m.showToast.mock.calls.filter(c => c[0].includes('클라우드 동기화 실패')).length
+        m._handleCloudSyncFailure()
+        m._handleCloudSyncFailure()
+        expect(count()).toBe(1)
+        window.dispatchEvent(new Event('online'))
+        m._handleCloudSyncFailure()
+        expect(count()).toBe(2)
+        m.destroy()
     })
 
     it('5. Electron이지만 자동저장 비활성이면 "기록됩니다" 안심 문구가 나오지 않는다', async () => {
@@ -288,11 +229,12 @@ describe('deleteSample — quota면 지우지 않는다 (로컬·클라우드 �
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quotaError() })
         const m = createSoilManager()
         m.filterAndRenderLogs = vi.fn()
-        m.firebaseDeleteRecords = vi.fn()
+        const del = vi.fn().mockResolvedValue(true)
+        window.firestoreDb = { isEnabled: () => true, delete: del }
         m.cancelEditMode = vi.fn()
         expect(await m.deleteSample('s1')).toBe(false)
 
-        expect(m.firebaseDeleteRecords).not.toHaveBeenCalled()
+        expect(del).not.toHaveBeenCalled()
         expect(m.sampleLogs.map(l => l.id)).toEqual(['s1'])
         const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
         expect(messages).not.toContain('삭제되었습니다')
@@ -306,11 +248,12 @@ describe('deleteSample — quota면 지우지 않는다 (로컬·클라우드 �
             { id: 's2', receptionNumber: '503-1', groupId: 'g1' }
         ]
         m.filterAndRenderLogs = vi.fn()
-        m.firebaseDeleteRecords = vi.fn()
+        const del = vi.fn().mockResolvedValue(true)
+        window.firestoreDb = { isEnabled: () => true, delete: del }
         m.cancelEditMode = vi.fn()
         expect(await m.deleteGroup('g1', '503')).toBe(false)
 
-        expect(m.firebaseDeleteRecords).not.toHaveBeenCalled()
+        expect(del).not.toHaveBeenCalled()
         expect(m.sampleLogs.map(l => l.id)).toEqual(['s1', 's2'])
         const messages = m.showToast.mock.calls.map(c => c[0]).join('\n')
         expect(messages).not.toContain('삭제되었습니다')

@@ -5,6 +5,7 @@
  * 인증 파일(firebase-auth.json)이 있어야 Firebase에 접근 가능
  * 인증 파일이 없으면 로컬 모드로만 동작
  */
+import { forgetOldProject } from './cloud-outbox.js';
 import firebase from 'firebase/compat/app';
 import 'firebase/compat/auth';
 
@@ -286,6 +287,7 @@ async function initializeFirebase() {
             }
         }
 
+        forgetOldProject(firebaseConfigData.projectId, ['soilSampleLogs', 'compostSampleLogs']);
         isFirebaseEnabled = true;
         logFirebase('초기화 완료:', firebaseConfigData.projectId);
 
@@ -324,7 +326,9 @@ function getDb() {
  * @returns {boolean}
  */
 function isEnabled() {
-    return isFirebaseEnabled;
+    // 다른 창이 프로젝트를 바꿨으면 옛 프로젝트에 붙은 이 창은 로컬 모드 — 옛 「올림」 표시를 다시 붙이면 접수가 지워진다
+    const current = localStorage.getItem('cloudProjectId');
+    return isFirebaseEnabled && (!current || current === firebaseConfigData?.projectId);
 }
 
 /**

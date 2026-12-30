@@ -65,7 +65,7 @@ describe('토양 가져오기', () => {
     beforeEach(() => {
         soil = Object.create(window.SoilSampleManager.prototype)
         Object.assign(soil, { sampleLogs: [], selectedYear: '2026', log: () => {}, filterAndRenderLogs: () => {},
-            beginLogChange: () => ({}), commitLogChange: () => true, firebaseSaveRecords: () => {} })
+            beginLogChange: () => ({}), commitLogChange: () => true })
         window.soilManager = soil
         localStorage.clear()
     })

@@ -7,13 +7,13 @@ const SETTINGS_FIREBASE_KEY = 'firebase_config';
 //    PC 교체·캐시 정리를 하므로 누락 = 데이터 유실이다. 시료 종 추가 시 반드시 함께 갱신할 것.
 const SAMPLE_TYPES = [
     { key: 'soil', name: '토양', icon: '🌱', storagePrefix: 'soilSampleLogs',
-      extraKeys: ['soilTestResults'], purgeKeys: ['soilResultMirrorStale', 'soilResultMove'] },
+      extraKeys: ['soilTestResults'], purgeKeys: ['soilResultMirrorStale', 'soilResultMove', 'soilCloudPending'] },
     // extraKeys: 시료 로그와 별개로 저장되는 부속 데이터. 전체 내보내기와 연도 삭제에 포함한다.
     // purgeKeys: 내보낼 자료는 아니지만 연도 삭제 때 함께 지울 표시.
     // Firestore 마이그레이션 경로(storageManager.migrate)는 시료 타입 기준이라 여기에 넣으면
     // 잘못된 컬렉션에 기록되므로 제외한다. 검정결과는 compost-script가 자체 동기화한다.
     { key: 'compost', name: '가축분뇨퇴비', icon: '🐄', storagePrefix: 'compostSampleLogs',
-      extraKeys: ['compostTestResults'] }
+      extraKeys: ['compostTestResults'], purgeKeys: ['compostCloudPending'] }
 ];
 
 // Electron 환경 확인
@@ -461,6 +461,7 @@ async function migrateTypeAllYears(sampleType, storagePrefix) {
     const MIN_YEAR = 2020;
     let totalCount = 0;
     let successYears = [];
+    const failedYears = [];
 
     try {
         for (let year = MIN_YEAR; year <= currentYear; year++) {
@@ -468,6 +469,7 @@ async function migrateTypeAllYears(sampleType, storagePrefix) {
             const data = localStorage.getItem(storageKey);
             if (data) {
                 const result = await window.storageManager.migrate(sampleType, year, storageKey);
+                if (!result.success) failedYears.push(`${year}년: ${result.count}건만 올라감`);
                 if (result.success && result.count > 0) {
                     totalCount += result.count;
                     successYears.push(`${year}년: ${result.count}건`);
@@ -475,7 +477,9 @@ async function migrateTypeAllYears(sampleType, storagePrefix) {
             }
         }
 
-        if (totalCount > 0) {
+        if (failedYears.length > 0) {
+            alert(`마이그레이션하지 못한 연도가 있습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.\n\n${failedYears.join('\n')}`);
+        } else if (totalCount > 0) {
             alert(`마이그레이션 완료!\n\n총 ${totalCount}건\n${successYears.join('\n')}`);
             renderMigrationList();
         } else {
@@ -496,6 +500,7 @@ document.getElementById('migrateAllBtn').addEventListener('click', async () => {
     const MIN_YEAR = 2020;
     let totalCount = 0;
     let details = [];
+    const failed = [];
 
     for (const type of SAMPLE_TYPES) {
         let typeCount = 0;
@@ -506,12 +511,14 @@ document.getElementById('migrateAllBtn').addEventListener('click', async () => {
             if (data) {
                 try {
                     const result = await window.storageManager.migrate(type.key, year, storageKey);
+                    if (!result.success) failed.push(`${type.name} ${year}년`);
                     if (result.success && result.count > 0) {
                         totalCount += result.count;
                         typeCount += result.count;
                     }
                 } catch (error) {
                     console.error(`${type.name} ${year}년 마이그레이션 실패:`, error);
+                    failed.push(`${type.name} ${year}년`);
                 }
             }
         }
@@ -521,7 +528,7 @@ document.getElementById('migrateAllBtn').addEventListener('click', async () => {
         }
     }
 
-    alert(`전체 마이그레이션 완료!\n\n총 ${totalCount}건\n${details.join('\n')}`);
+    alert(`${failed.length > 0 ? `마이그레이션하지 못한 자료가 있습니다: ${failed.join(', ')}\n인터넷 연결을 확인한 뒤 다시 시도하세요.` : '전체 마이그레이션 완료!'}\n\n총 ${totalCount}건\n${details.join('\n')}`);
     renderMigrationList();
 });
 

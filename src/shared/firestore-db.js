@@ -9,6 +9,7 @@
  */
 import firebase from 'firebase/compat/app';
 import 'firebase/compat/firestore';
+import { confirmUploads, readOutbox, tokensOf } from './cloud-outbox.js';
 
 /**
  * 디버그 모드 - 개발 환경에서만 활성화
@@ -133,6 +134,24 @@ async function getDocument(sampleType, year, docId) {
         return null;
     } catch (error) {
         (window.logger?.error || console.error)('Firestore 조회 실패:', error);
+        return null;
+    }
+}
+
+/**
+ * 여러 문서를 서버에서 읽는다 — 캐시를 쓰지 않는다 (SLS-1-339)
+ * @param {string[]} ids
+ * @returns {Promise<Map<string, Object|null>|null>} id → 문서(없으면 null). 읽지 못했으면 null
+ */
+async function getFromServer(sampleType, year, ids) {
+    const db = window.firebaseConfig?.isEnabled() ? window.firebaseConfig.getDb() : null;
+    if (!db) return null;
+    try {
+        const collection = db.collection(getCollectionName(sampleType, year));
+        const snaps = await Promise.all(ids.map(id => collection.doc(id).get({ source: 'server' })));
+        return new Map(snaps.map((snap, i) => [ids[i], snap.exists ? { ...snap.data(), id: ids[i] } : null]));
+    } catch (error) {
+        (window.logger?.warn || console.warn)('Firestore 서버 조회 실패:', error);
         return null;
     }
 }
@@ -315,9 +334,10 @@ function chunkDocuments(documents, size) {
  * @param {string} sampleType - 시료 타입
  * @param {number} year - 연도
  * @param {Array} documents - 저장할 문서 배열 [{id, ...data}]
+ * @param {(ids: string[]) => void} [onChunk] - 묶음이 올라갈 때마다 그 id. 뒤 묶음이 실패해도 앞 묶음은 올라가 있다
  * @returns {Promise<boolean>} 성공 여부
  */
-async function batchSave(sampleType, year, documents) {
+async function batchSave(sampleType, year, documents, onChunk) {
     if (!window.firebaseConfig?.isEnabled() || !documents.length) {
         return false;
     }
@@ -337,6 +357,7 @@ async function batchSave(sampleType, year, documents) {
         for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
             const chunk = chunks[chunkIndex];
             const batch = db.batch();
+            const chunkIds = [];
 
             chunk.forEach((docData) => {
                 // ID 정규화 - 항상 문자열로 통일
@@ -348,6 +369,7 @@ async function batchSave(sampleType, year, documents) {
                 }
 
                 const docRef = db.collection(collectionName).doc(docId);
+                chunkIds.push(docId);
                 const saveData = {
                     ...docData,
                     id: docId, // 문자열 ID 저장
@@ -358,10 +380,12 @@ async function batchSave(sampleType, year, documents) {
                 if (!docData.createdAt) {
                     saveData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
                 }
+                delete saveData.cloudAt; // 이 PC 가 본 서버 시각 — 문서의 값이 아니다 (SLS-1-339)
                 batch.set(docRef, saveData, { merge: true });
             });
 
             await batch.commit();
+            onChunk?.(chunkIds);
             logFirestore(`청크 ${chunkIndex + 1}/${chunks.length} 완료 (${chunk.length}건)`);
         }
 
@@ -419,10 +443,16 @@ async function migrateFromLocalStorage(sampleType, year, localStorageKey) {
             if (!written) return { success: false, count: 0, message: '로컬에 id를 쓰지 못해 올리지 않았습니다' };
         }
 
-        await batchSave(sampleType, year, documentsWithId);
+        const tokens = tokensOf(readOutbox(sampleType, year));
+        const uploaded = new Set();
+        const ok = await batchSave(sampleType, year, documentsWithId, ids => ids.forEach(id => uploaded.add(id)));
+        if (uploaded.size > 0) {
+            const sent = new Map(documentsWithId.map(d => [normalizeId(d.id).trim(), d]).filter(([id]) => uploaded.has(id)));
+            await confirmUploads(sampleType, year, localStorageKey, sent, tokens);
+        }
 
-        logFirestore(`마이그레이션 완료: ${localStorageKey} → Firestore (${documentsWithId.length}건)`);
-        return { success: true, count: documentsWithId.length };
+        logFirestore(`마이그레이션 ${ok ? '완료' : '일부 실패'}: ${localStorageKey} → Firestore (${uploaded.size}/${documentsWithId.length}건)`);
+        return { success: ok, count: uploaded.size };
     } catch (error) {
         (window.logger?.error || console.error)('마이그레이션 실패:', error);
         return { success: false, count: 0 };
@@ -571,6 +601,7 @@ window.firestoreDb = {
     get: getDocument,
     getAll: getAllDocuments,
     getAllWithMeta: getAllDocumentsWithMeta,
+    getFromServer: getFromServer,
     delete: deleteDocument,
     batchSave: batchSave,
     migrate: migrateFromLocalStorage,

@@ -110,7 +110,6 @@ describe('결함 4 — 접수대장 왕복', () => {
         soil.log = () => {}
         soil.selectedYear = 2026
         soil.commitLogChange = () => true   // 저장 계층은 보지 않는다 (가져오기 묶음이 이것으로 쓴다)
-        soil.firebaseSaveRecords = () => {}
         soil.filterAndRenderLogs = () => {}
         return soil.addImportedRecord(rec)
     }

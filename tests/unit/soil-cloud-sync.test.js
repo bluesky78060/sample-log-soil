@@ -1,224 +1,111 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 
-// SLS-1-122: 클라우드 동기화 직렬화 락(cloudSyncPromise) + 삭제 실패 재시도 큐 테스트
-//   - firebaseBatchSync: 동시 호출 시 batchSave가 직렬로 실행되는지
-//   - firebaseDeleteRecords: 삭제 실패 id가 _pendingCloudDeletes에 적재되는지
-//   - _retryCloudSyncAction: 보류 삭제를 먼저 재시도하고 성공분만 큐에서 제거하는지
+// 토양 클라우드 올리기(_flushCloud)의 직렬화·실패 처리 (SLS-1-122 → SLS-1-339 보류함).
+// 여러 PC 사이의 정합성은 cloud-outbox.test.js 가 본다.
 
 beforeAll(async () => {
-    // soil-script.js의 extends 대상이 먼저 window에 노출돼야 한다
     await import('../../src/shared/BaseSampleManager.js')
-    // 채번/레코드/그룹 순수 로직 (soil-script 평가 시 직접 참조하진 않지만 안전하게 선로딩)
     await import('../../src/soil/soil-script.js')
 })
 
-function createSoilManager() {
-    // 생성자는 필드 초기화만 수행 (createFileAPI 미정의 → FileAPI undefined) — jsdom 안전
-    const m = new window.SoilSampleManager()
+const KEY = 'soilSampleLogs_2026'
+const BOX = 'soilCloudPending_2026'
+const at = (seconds) => ({ seconds, nanoseconds: 0 })
+const pending = () => Object.keys(JSON.parse(localStorage.getItem(BOX) || '{}')).sort()
+
+let m, docs
+beforeEach(() => {
+    localStorage.clear()
+    m = new window.SoilSampleManager()
     m.selectedYear = '2026'
-    // 부수효과 스텁 (DOM/토스트 회피)
-    m.showToast = () => {}
-    m.log = () => {}
-    return m
+    Object.assign(m, { showToast: vi.fn(), log: () => {}, filterAndRenderLogs: vi.fn(), updateRecordCount: vi.fn(), triggerAutoSave: vi.fn() })
+    m._cloudConfigured = true
+    vi.spyOn(m, '_handleCloudSyncFailure')
+    docs = new Map()
+})
+afterEach(() => {
+    m.destroy()
+    delete window.firestoreDb
+})
+
+const db = (over = {}) => {
+    window.firestoreDb = {
+        isEnabled: () => true,
+        getFromServer: vi.fn(async (_t, _y, ids) => new Map(ids.map(id => [id, docs.get(id) || null]))),
+        batchSave: vi.fn(async (_t, _y, list) => { list.forEach(l => docs.set(l.id, { ...l, updatedAt: at(9) })); return true }),
+        delete: vi.fn(async (_t, _y, id) => docs.delete(id)),
+        ...over
+    }
+    return window.firestoreDb
+}
+const seedUp = (...ids) => {
+    m.sampleLogs = ids.map(id => ({ id, receptionNumber: '1', isComplete: false }))
+    localStorage.setItem(KEY, JSON.stringify(m.sampleLogs))
+    m._enqueueCloud('2026', m.sampleLogs)
+}
+/** 올린 적 있는 접수를 지워 둔 상태 */
+const seedDel = (...ids) => {
+    ids.forEach(id => docs.set(id, { id, updatedAt: at(1) }))
+    localStorage.setItem(KEY, '[]')
+    m._enqueueCloud('2026', [], ids.map(id => ({ id, op: 'del', base: at(1) })))
 }
 
-// 지정한 지연 후 resolve/reject 하는 deferred 헬퍼
-function deferred() {
-    let resolve, reject
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
-    return { promise, resolve, reject }
-}
-
-describe('firebaseBatchSync 직렬화 락 (cloudSyncPromise)', () => {
-    let manager
-    afterEach(() => { delete window.firestoreDb })
-
-    beforeEach(() => {
-        manager = createSoilManager()
-        manager.sampleLogs = [{ id: 'A', receptionNumber: '1' }]
+describe('토양 _flushCloud', () => {
+    it('Firebase 가 꺼져 있으면 호출하지 않고 보류로 남긴다', async () => {
+        const d = db({ isEnabled: () => false })
+        seedUp('A')
+        await m._flushCloud()
+        expect(d.getFromServer).not.toHaveBeenCalled()
+        expect(pending()).toEqual(['A'])
     })
 
-    it('비활성(firestore disabled)이면 batchSave 미호출 + 락 미설정', async () => {
-        window.firestoreDb = { isEnabled: () => false, batchSave: vi.fn() }
-        await manager.firebaseBatchSync()
-        expect(window.firestoreDb.batchSave).not.toHaveBeenCalled()
-        expect(manager.cloudSyncPromise).toBe(null)
+    it('보류가 없으면 아무것도 호출하지 않는다', async () => {
+        const d = db()
+        await m._flushCloud()
+        expect(d.getFromServer).not.toHaveBeenCalled()
+        expect(m._handleCloudSyncFailure).not.toHaveBeenCalled()
     })
 
-    it('동시 2회 호출 시 batchSave가 직렬(겹치지 않게) 실행된다', async () => {
-        const d1 = deferred()
-        const d2 = deferred()
+    it('동시에 두 번 불러도 업로드가 겹치지 않고, 두 번째는 남은 것만 본다', async () => {
         let active = 0
         let maxActive = 0
-        const calls = []
-        window.firestoreDb = {
-            isEnabled: () => true,
-            batchSave: vi.fn((_m, _y, snapshot) => {
-                calls.push(snapshot.map(r => r.id))
-                active++
-                maxActive = Math.max(maxActive, active)
-                const d = calls.length === 1 ? d1 : d2
-                return d.promise.then(() => { active-- })
-            })
-        }
-
-        const p1 = manager.firebaseBatchSync()
-        const p2 = manager.firebaseBatchSync()  // 첫 작업 완료 전 진입 → 대기해야 함
-
-        // 두 번째는 아직 batchSave를 호출하지 않았어야 한다 (직렬화)
-        await Promise.resolve()
-        expect(window.firestoreDb.batchSave).toHaveBeenCalledTimes(1)
-
-        d1.resolve()
-        await p1
-        // p2의 continuation(두 번째 batchSave 진입)이 별도 마이크로태스크에서 돌므로 한 틱 양보
-        await new Promise(r => setTimeout(r, 0))
-        // 첫 작업 종료 후 두 번째 batchSave 시작
-        expect(window.firestoreDb.batchSave).toHaveBeenCalledTimes(2)
-
-        d2.resolve()
-        await p2
-
-        // 두 batchSave가 동시에 active였던 적이 없어야 한다 (락 보장)
+        const d = db()
+        const save = d.batchSave
+        d.batchSave = vi.fn(async (...args) => {
+            maxActive = Math.max(maxActive, ++active)
+            await new Promise(r => setTimeout(r, 5))
+            active--
+            return save(...args)
+        })
+        seedUp('A')
+        await Promise.all([m._flushCloud(), m._flushCloud()])
         expect(maxActive).toBe(1)
-        // 마지막 작업 종료 후 락 해제
-        expect(manager.cloudSyncPromise).toBe(null)
+        expect(d.batchSave).toHaveBeenCalledTimes(1)
+        expect(pending()).toEqual([])
     })
 
-    it('batchSave 거부 시에도 직렬성 유지 + 락 해제', async () => {
-        window.firestoreDb = {
-            isEnabled: () => true,
-            batchSave: vi.fn(() => Promise.reject(new Error('network')))
-        }
-        await manager.firebaseBatchSync()
-        // 실패해도 락은 해제되어 다음 호출 가능
-        expect(manager.cloudSyncPromise).toBe(null)
-        await manager.firebaseBatchSync()
-        expect(window.firestoreDb.batchSave).toHaveBeenCalledTimes(2)
-    })
-})
-
-describe('firebaseDeleteRecords 실패 큐잉 (_pendingCloudDeletes)', () => {
-    let manager
-    afterEach(() => { delete window.firestoreDb })
-
-    beforeEach(() => {
-        manager = createSoilManager()
+    it.each([
+        ['거부', () => Promise.reject(new Error('network'))],
+        ['false', () => Promise.resolve(false)],
+    ])('업로드가 %s 로 끝나면 보류로 남기고 알린 뒤, 다음 호출이 다시 올린다', async (_name, fail) => {
+        const d = db({ batchSave: vi.fn(fail) })
+        seedUp('A')
+        await m._flushCloud()
+        expect(pending()).toEqual(['A'])
+        expect(m._handleCloudSyncFailure).toHaveBeenCalled()
+        await m._flushCloud()
+        expect(d.batchSave).toHaveBeenCalledTimes(2)
     })
 
-    it('삭제 성공 시 큐가 비어있다', async () => {
-        window.firestoreDb = { isEnabled: () => true, delete: vi.fn(() => Promise.resolve()) }
-        manager.firebaseDeleteRecords(['X', 'Y'])
-        await new Promise(r => setTimeout(r, 0))
-        expect(manager._pendingCloudDeletes.size).toBe(0)
-    })
-
-    it('일부 삭제 실패 시 실패 id만 큐에 적재 + 실패 핸들러 호출', async () => {
-        window.firestoreDb = {
-            isEnabled: () => true,
-            delete: vi.fn((_m, _y, id) => id === 'BAD' ? Promise.reject(new Error('fail')) : Promise.resolve())
-        }
-        const spy = vi.spyOn(manager, '_handleCloudSyncFailure')
-        manager.firebaseDeleteRecords(['GOOD', 'BAD'])
-        await new Promise(r => setTimeout(r, 0))
-        expect(manager._pendingCloudDeletes.has('BAD')).toBe(true)
-        expect(manager._pendingCloudDeletes.has('GOOD')).toBe(false)
-        expect(spy).toHaveBeenCalled()
-    })
-})
-
-describe('_retryCloudSyncAction 보류 삭제 재시도', () => {
-    let manager
-    afterEach(() => { delete window.firestoreDb })
-
-    beforeEach(() => {
-        manager = createSoilManager()
-        manager.sampleLogs = []
-    })
-
-    it('보류 삭제 재시도 성공 시 큐에서 제거 후 전체 동기화', async () => {
-        const deleteFn = vi.fn(() => Promise.resolve(true))
-        const batchSave = vi.fn(() => Promise.resolve(true))
-        window.firestoreDb = { isEnabled: () => true, delete: deleteFn, batchSave }
-        manager.sampleLogs = [{ id: 'R1' }] // 빈 스냅샷이면 batchSave 생략되므로 시드
-        manager._pendingCloudDeletes.add('D1')
-        manager._pendingCloudDeletes.add('D2')
-
-        manager._retryCloudSyncAction()
-        await new Promise(r => setTimeout(r, 0))
-
-        expect(deleteFn).toHaveBeenCalledTimes(2)
-        expect(manager._pendingCloudDeletes.size).toBe(0)  // 성공분 전부 제거
-        expect(batchSave).toHaveBeenCalled()               // 이후 전체 동기화
-    })
-
-    it('재시도 일부 실패 시 실패분은 큐에 남고 실패 핸들러 재무장', async () => {
-        window.firestoreDb = {
-            isEnabled: () => true,
-            delete: vi.fn((_m, _y, id) => id === 'D2' ? Promise.reject(new Error('x')) : Promise.resolve()),
-            batchSave: vi.fn(() => Promise.resolve())
-        }
-        const spy = vi.spyOn(manager, '_handleCloudSyncFailure')
-        manager._pendingCloudDeletes.add('D1')
-        manager._pendingCloudDeletes.add('D2')
-
-        manager._retryCloudSyncAction()
-        await new Promise(r => setTimeout(r, 0))
-
-        expect(manager._pendingCloudDeletes.has('D1')).toBe(false)  // 성공
-        expect(manager._pendingCloudDeletes.has('D2')).toBe(true)   // 실패분 잔존
-        expect(spy).toHaveBeenCalled()
-    })
-
-    it('보류 삭제 없으면 전체 동기화만 수행', () => {
-        const batchSave = vi.fn(() => Promise.resolve(true))
-        window.firestoreDb = { isEnabled: () => true, delete: vi.fn(), batchSave }
-        manager.sampleLogs = [{ id: 'R1' }] // 빈 스냅샷이면 batchSave 생략되므로 시드
-        manager._retryCloudSyncAction()
-        expect(batchSave).toHaveBeenCalled()
-        expect(window.firestoreDb.delete).not.toHaveBeenCalled()
-    })
-
-    it('빈 sampleLogs면 batchSave를 호출하지 않음 (거짓 실패→재시도 루프 방지)', async () => {
-        const batchSave = vi.fn(() => Promise.resolve(false)) // 빈 배열이면 false 반환하는 실제 의미
-        window.firestoreDb = { isEnabled: () => true, delete: vi.fn(), batchSave }
-        const spy = vi.spyOn(manager, '_handleCloudSyncFailure')
-        manager.sampleLogs = []
-        await manager.firebaseBatchSync()
-        expect(batchSave).not.toHaveBeenCalled()
-        expect(spy).not.toHaveBeenCalled()
-    })
-
-    it('delete가 false로 resolve해도 실패로 판정해 큐에 적재 (false-resolve)', async () => {
-        window.firestoreDb = {
-            isEnabled: () => true,
-            delete: vi.fn((_m, _y, id) => Promise.resolve(id !== 'BAD')) // BAD만 false resolve
-        }
-        const spy = vi.spyOn(manager, '_handleCloudSyncFailure')
-        manager.firebaseDeleteRecords(['GOOD', 'BAD'])
-        await new Promise(r => setTimeout(r, 0))
-        expect(manager._pendingCloudDeletes.has('BAD')).toBe(true)
-        expect(manager._pendingCloudDeletes.has('GOOD')).toBe(false)
-        expect(spy).toHaveBeenCalled()
-    })
-
-    it('batchSave가 false로 resolve하면 실패 핸들러 호출 (false-resolve)', async () => {
-        const batchSave = vi.fn(() => Promise.resolve(false))
-        window.firestoreDb = { isEnabled: () => true, delete: vi.fn(), batchSave }
-        const spy = vi.spyOn(manager, '_handleCloudSyncFailure')
-        manager.sampleLogs = [{ id: 'R1' }]
-        await manager.firebaseBatchSync()
-        expect(batchSave).toHaveBeenCalled()
-        expect(spy).toHaveBeenCalled()
-    })
-
-    it('firestore 비활성 + 보류 삭제 있으면 실패 상태 재무장 (다음 online 대기)', () => {
-        window.firestoreDb = { isEnabled: () => false, delete: vi.fn(), batchSave: vi.fn() }
-        const spy = vi.spyOn(manager, '_handleCloudSyncFailure')
-        manager._pendingCloudDeletes.add('D1')
-        manager._retryCloudSyncAction()
-        expect(spy).toHaveBeenCalled()
-        expect(window.firestoreDb.batchSave).not.toHaveBeenCalled()
-        expect(manager._pendingCloudDeletes.has('D1')).toBe(true)
+    it('일부 삭제가 실패하면 실패한 것만 남기고, 온라인 복귀가 그것만 다시 지운다', async () => {
+        const d = db({ delete: vi.fn(async (_t, _y, id) => id !== 'BAD') })
+        seedDel('GOOD', 'BAD')
+        await m._flushCloud()
+        expect(pending()).toEqual(['BAD'])
+        expect(m._handleCloudSyncFailure).toHaveBeenCalled()
+        d.delete = vi.fn(async () => true)
+        window.dispatchEvent(new Event('online'))
+        await vi.waitFor(() => expect(pending()).toEqual([]))
+        expect(d.delete.mock.calls.map(c => c[2])).toEqual(['BAD'])
     })
 })

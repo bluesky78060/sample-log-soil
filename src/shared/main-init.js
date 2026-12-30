@@ -1,3 +1,5 @@
+import { applyOutbox, snapshotBeforeRead } from './cloud-outbox.js';
+
 // 매주 금요일 자동 캐시 클리어 체크
 if (window.CacheManager) {
     CacheManager.checkAndAutoClean();
@@ -142,6 +144,8 @@ async function syncAllData() {
                 try {
                     // SLS-1-121 (SAMPL-1-80 백포트): fromCache 메타 포함 조회 —
                     // 캐시/불완전 읽기에서 무병합 덮어쓰기로 미업로드 로컬 항목이 유실되는 것을 방지
+                    const storageKey = `${sampleType.storagePrefix}_${year}`;
+                    const start = snapshotBeforeRead(sampleType.type, storageKey, year);
                     let cloudData, fromCache = false;
                     if (typeof window.firestoreDb.getAllWithMeta === 'function') {
                         const res = await window.firestoreDb.getAllWithMeta(sampleType.type, year);
@@ -150,7 +154,6 @@ async function syncAllData() {
                     } else {
                         cloudData = await window.firestoreDb.getAll(sampleType.type, year);
                     }
-                    const storageKey = `${sampleType.storagePrefix}_${year}`;
 
                     if (cloudData && cloudData.length > 0) {
                         // 통째 덮어쓰기 대신 로컬과 스마트 병합:
@@ -166,9 +169,11 @@ async function syncAllData() {
                                 local.forEach(l => {
                                     if (l && typeof l === 'object' && (l.id === undefined || l.id === null || l.id === '')) l.id = crypto.randomUUID();
                                 });
+                                // 아직 못 올린 수정·삭제를 지킨다 — 올리는 것은 접수 화면이 한다 (SLS-1-339)
+                                const sides = applyOutbox(sampleType.type, year, local, cloudData, start);
                                 const merged = window.SyncUtils.mergeCloudData
-                                    ? window.SyncUtils.mergeCloudData(local, cloudData, { fromCache })
-                                    : { data: window.SyncUtils.smartMerge(local, cloudData, { allowDeletions: !fromCache }).data };
+                                    ? window.SyncUtils.mergeCloudData(sides.local, sides.cloud, { fromCache })
+                                    : { data: window.SyncUtils.smartMerge(sides.local, sides.cloud, { allowDeletions: !fromCache }).data };
                                 return merged.data;
                             })()
                             : (() => { throw new Error('SyncUtils 없음 — 로컬을 클라우드 값으로 덮지 않는다'); })();

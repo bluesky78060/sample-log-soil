@@ -21,6 +21,7 @@
  *   - saveOne(type, year, sampleKey, fields): Promise<void> — 단일 시료 부분 upsert
  *   - applyPatch(type, year, expected, patch)        — 비교 후 쓰기(다른 창 변경이면 ResultConflict)
  *   - deleteYear(type, year): Promise<void>          — 해당 연도 데이터 제거
+ *   - listYears(): Promise<Array<[type, year]>>      — 결과가 있는 시료 종·연도 (init 전이면 던진다)
  *   - isReady(): boolean                             — init 완료 여부
  *   - migrateFromLocalStorage(): Promise<{migrated:number}> — 수동 트리거(테스트용)
  */
@@ -149,6 +150,11 @@ async function deleteYear(type, year) {
     await db.table(TABLE).where('[type+year]').equals([String(type), String(year)]).delete();
 }
 
+async function listYears() {
+    if (!_ready) throw new Error('AnalysisDB not ready');
+    return db.table(TABLE).orderBy('[type+year]').uniqueKeys();
+}
+
 /**
  * localStorage 'soilTestResults_${year}' 패턴을 IDB로 일괄 이관.
  * 멱등: 동일 [type+year+sampleKey]는 put으로 덮어쓴다. localStorage 원본은 유지.
@@ -196,4 +202,4 @@ async function migrateFromLocalStorage() {
 }
 
 // 전역 노출 (heuktoram-script.js 등 비-모듈 스크립트가 사용)
-window.AnalysisDB = { init, isReady, getMap, saveMap, saveOne, applyPatch, deleteYear, migrateFromLocalStorage };
+window.AnalysisDB = { init, isReady, getMap, saveMap, saveOne, applyPatch, deleteYear, listYears, migrateFromLocalStorage };

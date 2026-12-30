@@ -5,6 +5,7 @@
  *  - 접수번호 '503', '503-1', '503-2'는 첫 '-' 앞의 본번 '503'으로 같은 그룹.
  *  - 성토(F접두) 시료는 번호가 같아도 일반 시료와 별개 그룹으로 분리한다.
  *    예: '503'과 'F503'은 base는 같지만 isFill이 달라 다른 그룹.
+ *  - 구분(landClass1)이 다르면 번호가 같아도 별개 그룹. 빈 값은 '농가의뢰'. 문자열 target은 비교하지 않는다.
  *  - 본번이 빈 문자열('')이면 그룹 없음(어떤 그룹과도 매칭되지 않음).
  *  - 같은 「한 시료 묶음」(sampleBundleId)은 번호가 달라도 같은 그룹 (SLS-1-312). groupId는 보지 않는다.
  *
@@ -18,6 +19,9 @@
 
     // sample-bundle.js의 bundleIdOf와 같은 규칙 — 이 모듈은 단독으로도 쓰여 사본을 둔다
     const bundleOf = (log) => (typeof log?.sampleBundleId === 'string' ? log.sampleBundleId.trim() : '');
+
+    // sample-bundle.js의 landClassOf와 같은 규칙
+    const landClassOf = (log) => (log?.landClass1 && String(log.landClass1).trim()) || '농가의뢰';
 
     /**
      * 접수번호를 그룹 키로 파싱한다.
@@ -58,7 +62,8 @@
             if (targetBundle && bundleOf(l) === targetBundle) return true;
             if (parsed.base === '') return false;
             const g = parseReceptionGroup(l.receptionNumber || '');
-            return g.base === parsed.base && g.isFill === parsed.isFill;
+            return g.base === parsed.base && g.isFill === parsed.isFill
+                && (!targetLog || landClassOf(l) === landClassOf(targetLog));
         });
     }
 
@@ -76,7 +81,7 @@
         const selectedGroups = (selectedIds || [])
             .map(id => {
                 const log = all.find(l => String(l.id) === String(id));
-                return parseReceptionGroup(log?.receptionNumber || '');
+                return { ...parseReceptionGroup(log?.receptionNumber || ''), landClass: landClassOf(log) };
             })
             .filter(g => g.base);
         const selectedBundles = new Set((selectedIds || [])
@@ -94,7 +99,7 @@
                 return;
             }
             const g = parseReceptionGroup(log.receptionNumber || '');
-            if (g.base && selectedGroups.some(s => s.base === g.base && s.isFill === g.isFill)) {
+            if (g.base && selectedGroups.some(s => s.base === g.base && s.isFill === g.isFill && s.landClass === landClassOf(log))) {
                 targetIds.add(String(log.id));
             }
         });

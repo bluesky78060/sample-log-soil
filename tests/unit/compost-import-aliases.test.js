@@ -41,7 +41,7 @@ describe('가져오기 레코드 조립', () => {
     it('4. farmArea가 0으로 고정 주입되지 않는다', () => {
         // 이전: `farmArea: 0,` 하드코딩
         expect(SRC).not.toMatch(/farmArea:\s*0\s*,/)
-        expect(SRC).toContain("parseFormattedNumber(getVal('farmArea')")
+        expect(SRC).toContain("parseImportArea(getVal('farmArea')")
     })
 
     it('5. samplingDate가 레코드에 포함된다', () => {

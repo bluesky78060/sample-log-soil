@@ -22,7 +22,8 @@ class ExcelImportManager {
      * @param {string} config.templateConfig.sheetName - 시트명
      * @param {string} config.templateConfig.fileName - 파일명 (확장자 제외)
      * @param {Array<{key:string, label:string}>} config.previewColumns - 미리보기 테이블 컬럼
-     * @param {Function} config.buildRecord - (getVal, parseExcelDate, commonData, rowIdx) => object
+     * @param {Function} config.buildRecord - (getVal, parseExcelDate, commonData, rowIdx, headerOf) => object (headerOf(field) = 그 필드에 매핑된 머리글)
+     * @param {Function} [config.rowWarning] - (record, rowIdx, raw) => string|null (행은 그대로 가져오고 경고만 띄운다)
      * @param {Function} [config.skipRowCheck] - (record, rowIdx, raw) => string|null (경고 또는 null)
      *        ⚠️ `record`는 buildRecord가 기본값·공통값을 채운 뒤다. "비었는지"를 볼 때는
      *           세 번째 인자 `raw(field)`(그 행의 원본 셀)를 쓸 것 (SLS-1-273).
@@ -295,9 +296,10 @@ class ExcelImportManager {
         if (typeof val === 'string' && val.match(/^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/)) {
             return val.replace(/[./]/g, '-');
         }
-        // 엑셀 시리얼 날짜 (숫자)
-        if (typeof val === 'number' && val > 30000 && val < 100000) {
-            const date = new Date((val - 25569) * 86400 * 1000);
+        // 엑셀 시리얼 날짜 — getVal이 숫자를 문자열로 바꿔 넘기므로 5자리 숫자 문자열도 받는다
+        const serial = /^\d{5}(\.\d+)?$/.test(String(val)) ? Number(val) : 0;
+        if (serial > 30000) {
+            const date = new Date((serial - 25569) * 86400 * 1000);
             return date.toISOString().slice(0, 10);
         }
         return String(val);
@@ -337,7 +339,8 @@ class ExcelImportManager {
                 rawVal,
                 ExcelImportManager.parseExcelDate,
                 commonData,
-                rowIdx
+                rowIdx,
+                (field) => this._excelHeaders[fieldToCol[field]] || ''
             );
 
             // null 반환 시 건너뛰기 (buildRecord 내부에서 skip 결정)
@@ -357,6 +360,9 @@ class ExcelImportManager {
                     return;
                 }
             }
+
+            const notice = this.config.rowWarning?.(record, rowIdx, rawVal);
+            if (notice) warnings.push(notice);
 
             this._parsedLogs.push(record);
         });

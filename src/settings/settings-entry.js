@@ -11,6 +11,7 @@ import '../shared/network-config.js';
 import '../shared/network-access.js';
 import '../shared/firebase-config.js';
 import '../shared/firestore-db.js';
+import '../shared/analysis-db.js'; // 토양 검정결과 내보내기·연도 삭제 (SLS-1-334)
 import '../shared/storage-manager.js';
 import '../shared/sanitize.js';
 import '../shared/toast.js';

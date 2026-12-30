@@ -157,3 +157,35 @@ describe('동치성: computeBulkTargetIds vs 기존 인라인 로직', () => {
         })
     }
 })
+
+describe('본번 그룹은 구분(landClass1)까지 같아야 한다 (SLS-1-337)', () => {
+    const logs = [
+        { id: 1, receptionNumber: '503' },
+        { id: 2, receptionNumber: '503-1', landClass1: '농가의뢰' },
+        { id: 3, receptionNumber: '503', landClass1: '공익직불제' },
+        { id: 4, receptionNumber: '503-1', landClass1: '공익직불제' },
+        { id: 5, receptionNumber: '900', landClass1: '공익직불제', sampleBundleId: 'b' },
+        { id: 6, receptionNumber: '901', sampleBundleId: 'b' },
+    ]
+    const ids = (arr) => [...arr].map(String).sort()
+    const related = (target) => ids(RG.findRelatedLogs(logs, target).map(l => l.id))
+
+    it('번호가 같아도 구분이 다르면 다른 그룹, 빈 구분은 농가의뢰', () => {
+        expect(related(logs[0])).toEqual(['1', '2'])
+        expect(related(logs[2])).toEqual(['3', '4'])
+        expect(ids(RG.computeBulkTargetIds(logs, [1]))).toEqual(['1', '2'])
+        expect(ids(RG.computeBulkTargetIds(logs, [4]))).toEqual(['3', '4'])
+    })
+    it('묶음은 구분이 달라도 같은 그룹', () => {
+        expect(related(logs[4])).toEqual(['5', '6'])
+        expect(ids(RG.computeBulkTargetIds(logs, [6]))).toEqual(['5', '6'])
+    })
+    it('두 구분을 함께 선택하면 각각 확장하고 교차 일치는 없다', () => {
+        expect(ids(RG.computeBulkTargetIds(logs, [1, 3]))).toEqual(['1', '2', '3', '4'])
+        const cross = [...logs, { id: 7, receptionNumber: '700', landClass1: '공익직불제' }, { id: 8, receptionNumber: '700' }]
+        expect(ids(RG.computeBulkTargetIds(cross, [1, 7]))).toEqual(['1', '2', '7'])
+    })
+    it('문자열 target은 구분을 비교하지 않는다', () => {
+        expect(related('503')).toEqual(['1', '2', '3', '4'])
+    })
+})

@@ -743,7 +743,27 @@
         };
     }
 
-    function buildRecord(row, mapping, landClass1, addrLookup) {
+    /** 서식이 「일반」인 날짜 칸은 엑셀 일련번호(46023)로 온다 — 날짜로 되돌린다 (SLS-1-338) */
+    function excelSerialToDate(v) {
+        if (!/^\d{5}(\.\d+)?$/.test(v) || Number(v) <= 30000) return v;
+        return new Date((Number(v) - 25569) * 86400000).toISOString().slice(0, 10);
+    }
+
+    /** 미리보기 면적 칸 — 저장과 같은 해석을 보여 준다. 읽지 못했으면 원문 그대로 */
+    function areaPreview(rec) {
+        const { area, unit, bad } = window.SoilLogRecord.parseImportArea(rec.area, rec.areaUnit);
+        if (bad) return { text: rec.area, bad };
+        return { text: Number(area) ? `${Number(area).toLocaleString('ko-KR')} ${unit === 'pyeong' ? '평' : '㎡'}` : '', bad };
+    }
+
+    /** 면적을 읽지 못한 행 안내 — 표에 안 보이는 행도 접수번호로 알린다 */
+    function badAreaNote(badArea) {
+        if (badArea.length === 0) return '';
+        const numbers = badArea.slice(0, 10).map(it => it.display).join(', ');
+        return ` · ⚠️ 면적을 읽지 못한 ${badArea.length}건은 면적을 비워 둡니다(접수번호 ${numbers}${badArea.length > 10 ? ' 외' : ''}). 숫자와 ㎡·평으로 고쳐 다시 올려 주세요`;
+    }
+
+    function buildRecord(row, mapping, landClass1, addrLookup, areaUnit) {
         const get = (key) => cellOf(row, mapping, key);
         const addr = applyAddrLookup(
             buildAddressFields(get('addressPostcode'), get('addressRoad')),
@@ -761,12 +781,13 @@
             lotAddress: get('lotAddress'),
             cropsDisplay: get('cropsDisplay'),
             area: get('area'),
+            areaUnit,   // 머리글 단위 — 해석은 SoilLogRecord.parseImportArea가 한다
             subCategory: get('subCategory'),
             purpose: get('purpose'),
             note: get('note'),
             addressDetail: get('addressDetail'),
             businessRegNo: get('businessRegNo'),
-            date: get('date'),
+            date: excelSerialToDate(get('date')),
             sampleBundle: get('sampleBundle'),
             landClass1: cls.value,
             gongikOrder: ord.value,
@@ -970,7 +991,7 @@
         const items = [];
         const stats = { total: rows.length, new: 0, dup: 0, err: 0, sub: 0 };
 
-        const recs = rows.map(row => buildRecord(row, mapping, landClass1, addrLookup));
+        const recs = rows.map(row => buildRecord(row, mapping, landClass1, addrLookup, o.areaUnit));
         const rowErrs = rows.map((row, i) => rowError(row, recs[i]));
         const memberOf = buildSubNumberGroups(rows, mapping, recs, rowErrs);
 
@@ -2063,7 +2084,7 @@
          * 이 메서드는 매니저·상태에서 입력을 모으는 일만 한다.
          */
         _recompute() {
-            const { rows } = this._parseInput();
+            const { headers, rows } = this._parseInput();
             const landClass1 = this._state.bulkLandClass || LAND_CLASS1_DEFAULT;
             const mgr = window.soilManager;
             const year = (mgr && mgr.selectedYear) || new Date().getFullYear();
@@ -2121,6 +2142,7 @@
                 nextFillNumber: base.fill,
                 nextNumberByClass,
                 nextFillNumberByClass,
+                areaUnit: window.SoilLogRecord.areaUnitOfHeader(headers[this._state.fieldMapping.area]),
                 addrLookup: this._state.addrLookup,
             });
         }
@@ -2149,7 +2171,11 @@
                 return;
             }
 
+            // 면적을 읽지 못한 행도 가져온다 — 표는 앞부분만 보이므로 번호를 아래 안내에도 적는다
+            const badArea = p.items.filter(it => it.status !== 'err' && !it.skip && areaPreview(it.rec).bad);
+
             summary.innerHTML =
+                (badArea.length > 0 ? `<span class="sri-pill dup">⚠️ 면적 확인 ${badArea.length}</span>` : '') +
                 `<span class="sri-pill new">✅ 신규 ${p.stats.new}</span>` +
                 (p.stats.bundles > 0 ? `<span class="sri-pill new">🧺 묶음 ${p.stats.bundles}</span>` : '') +
                 (p.stats.sub > 0 ? `<span class="sri-pill new">🔗 하위필지 ${p.stats.sub}</span>` : '') +
@@ -2170,6 +2196,8 @@
                 const la = lookupOf(r.addressRoad);
                 const addrCls = (la && la.status !== 'ok') ? 'is-addr-fail' : '';
                 const addrTitle = (la && la.status !== 'ok') ? ` title="${escapeHtml(la.reason)}"` : '';
+                const area = areaPreview(r);
+                const areaAttr = area.bad ? ' class="is-addr-fail" title="면적이나 단위를 읽지 못했습니다. 면적을 비운 채 가져옵니다."' : '';
                 const statusBadge = `<span class="sri-status ${it.status}">${labels[it.status]}${it.skip ? ' · 건너뜀' : ''}</span>`;
                 return `<tr class="${cls}">
                     <td>${statusBadge}</td>
@@ -2180,7 +2208,7 @@
                     <td class="col-zip ${addrCls}">${escapeHtml(r.addressPostcode ?? '')}</td>
                     <td class="addr">${escapeHtml(r.lotAddress ?? '')}</td>
                     <td>${escapeHtml(r.cropsDisplay ?? '')}</td>
-                    <td>${escapeHtml(r.area ?? '')}</td>
+                    <td${areaAttr}>${escapeHtml(area.text ?? '')}</td>
                     <td>${escapeHtml(r.landClass1 ?? p.landClass1 ?? '')}</td>
                     <td>${escapeHtml(r.subCategory ?? '')}</td>
                     <td>${escapeHtml(r.purpose ?? '')}</td>
@@ -2234,7 +2262,8 @@
                     ? ` · 번호가 하나뿐이라 묶지 않는 묶음: ${dropped.map(d => `「${d}」`).join(', ')}`
                     : '';
                 const subNote = p.stats.sub > 0 ? ` · 하위필지 ${p.stats.sub}건은 대표 번호 접수에 함께 들어갑니다` : '';
-                note.textContent = `총 ${p.stats.total}건 중 ${p.willImport}건이 [${clsText}]으로 등록됩니다${subNote}${addrNote}${bundleNote}`;
+                const areaNote = badAreaNote(badArea);
+                note.textContent = `총 ${p.stats.total}건 중 ${p.willImport}건이 [${clsText}]으로 등록됩니다${areaNote}${subNote}${addrNote}${bundleNote}`;
             }
         }
 
@@ -2265,7 +2294,7 @@
                 const g = it.member?.group;
                 if (it.status === 'sub') {
                     if (!subLotsOf.has(g)) subLotsOf.set(g, []);
-                    subLotsOf.get(g).push({ k: it.member.k, lotAddress: it.rec.lotAddress || '', cropsDisplay: it.rec.cropsDisplay, area: it.rec.area });
+                    subLotsOf.get(g).push({ k: it.member.k, lotAddress: it.rec.lotAddress || '', cropsDisplay: it.rec.cropsDisplay, area: it.rec.area, areaUnit: it.rec.areaUnit });
                 } else if (it.member?.role === 'crop' && isSavedItem(it)) {
                     if (!cropsOf.has(g)) cropsOf.set(g, []);
                     cropsOf.get(g).push(it);

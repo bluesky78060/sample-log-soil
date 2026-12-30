@@ -2,6 +2,7 @@
  * @fileoverview 퇴·액비 부숙도 검사 위탁서 스크립트
  * CompostSampleManager - BaseSampleManager 상속
  */
+import '../soil/soil-log-record.js';   // 가져오기 면적 해석을 토양과 함께 쓴다 (SLS-1-338)
 
 // ========================================
 // 상수 및 설정
@@ -98,7 +99,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                         const result = await window.electronAPI.writeFile(filePath, buffer);
                         return result.success;
                     }
-                    return false;
+                    return null; // 취소
                 }
                 return false;
             };
@@ -243,14 +244,11 @@ class CompostSampleManager extends window.BaseSampleManager {
     // Override: 저장 후 hook (자동 저장)
     // ========================================
 
-    onAfterSave(data) {
+    onAfterSave() {
         // 교차 창 감지의 기준값(_lastLogsRaw)은 base 의 저장소 쓰기가 맞춘다 (SLS-1-325)
 
         // 자동 저장 (Electron 환경)
-        if (window.isElectron && this.FileAPI?.autoSavePath && document.getElementById('autoSaveToggle')?.checked) {
-            const autoSaveContent = JSON.stringify(data, null, 2);
-            this.FileAPI.autoSave(autoSaveContent);
-        }
+        if (window.isElectron) this.autoSaveToFile();
     }
 
     // ========================================
@@ -416,7 +414,7 @@ class CompostSampleManager extends window.BaseSampleManager {
         // 13. Farm area (평이면 m2로 환산해서 표시)
         const tdFarmArea = document.createElement('td');
         if (logItem.farmArea) {
-            const areaValue = parseInt(logItem.farmArea, 10);
+            const areaValue = parseFloat(String(logItem.farmArea).replace(/,/g, ''));
             if (logItem.farmAreaUnit === 'pyeong') {
                 // 평 -> m2 환산 (1평 = 3.3058 m2)
                 const m2Value = Math.round(areaValue * 3.3058);
@@ -936,9 +934,6 @@ class CompostSampleManager extends window.BaseSampleManager {
         // -- 엑셀 가져오기 (ExcelImportManager) --
         this.setupExcelImport();
 
-        // -- Electron 자동 저장 파일 로드 --
-        this.loadAutoSaveOnInit();
-
         // -- 다른 창의 저장소 변경 감지 (SLS-1-206) --
         this.setupCrossWindowSync();
     }
@@ -1143,6 +1138,7 @@ class CompostSampleManager extends window.BaseSampleManager {
             const xlsxData = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
             this.FileAPI.saveExcel(xlsxData, fileName).then(saved => {
                 if (saved) this.showToast('엑셀 파일로 내보내기 완료', 'success');
+                else if (saved === false) this.showToast('엑셀 파일을 저장하지 못했습니다. 파일이 열려 있으면 닫고 다시 시도해 주세요.', 'error');
             });
         } else {
             XLSX.writeFile(wb, fileName);
@@ -2434,6 +2430,8 @@ class CompostSampleManager extends window.BaseSampleManager {
                 this.FileAPI.saveExcel(xlsxData, fileName).then(saved => {
                     if (saved) {
                         this.showToast('엑셀 파일로 내보내기 완료', 'success');
+                    } else if (saved === false) {
+                        this.showToast('엑셀 파일을 저장하지 못했습니다. 파일이 열려 있으면 닫고 다시 시도해 주세요.', 'error');
                     }
                 });
             } else {
@@ -2519,25 +2517,13 @@ class CompostSampleManager extends window.BaseSampleManager {
     // ========================================
 
     setupAutoSaveHandlers() {
-        const autoSaveToFile = async () => {
-            return await SampleUtils.performAutoSave({
-                FileAPI: this.FileAPI,
-                moduleKey: 'compost',
-                data: this.sampleLogs,
-                webFileHandle: this.autoSaveFileHandle,
-                log: (...args) => this.log(...args)
-            });
-        };
-
-        window.triggerCompostAutoSave = autoSaveToFile;
-
         SampleUtils.setupAutoSaveFolderButton({
             moduleKey: 'compost',
             FileAPI: this.FileAPI,
             getSelectedYear: () => this.selectedYear,
             getWebFileHandle: () => this.autoSaveFileHandle,
             setWebFileHandle: (handle) => { this.autoSaveFileHandle = handle; },
-            autoSaveCallback: autoSaveToFile,
+            autoSaveCallback: () => this.startAutoSave(),
             showToast: window.showToast
         });
 
@@ -2546,7 +2532,7 @@ class CompostSampleManager extends window.BaseSampleManager {
             FileAPI: this.FileAPI,
             getWebFileHandle: () => this.autoSaveFileHandle,
             setWebFileHandle: (handle) => { this.autoSaveFileHandle = handle; },
-            autoSaveCallback: autoSaveToFile,
+            autoSaveCallback: () => this.startAutoSave(),
             showToast: window.showToast,
             log: (...args) => this.log(...args)
         });
@@ -2625,6 +2611,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                 { key: 'phoneNumber', label: '전화번호' },
                 { key: 'address', label: '주소' },
                 { key: 'farmAddress', label: '농장주소' },
+                { key: 'farmArea', label: '농장면적' },
                 { key: 'sampleType', label: '시료종류' },
                 { key: 'animalType', label: '축종' },
                 { key: 'rawMaterials', label: '원료(부재료)' },
@@ -2649,6 +2636,8 @@ class CompostSampleManager extends window.BaseSampleManager {
                 '생산일': 'productionDate', '생산일자': 'productionDate',
                 '채취일': 'samplingDate', '채취일자': 'samplingDate',
                 '면적': 'farmArea', '농장면적': 'farmArea',
+                ...Object.fromEntries(['평', '㎡', 'm²', 'm2', 'ha'].flatMap(u =>
+                    [[`면적(${u})`, 'farmArea'], [`농장면적(${u})`, 'farmArea']])),
                 '검사목적': 'purpose', '목적': 'purpose', '용도': 'purpose',
                 '통보방법': 'receptionMethod', '수령방법': 'receptionMethod',
                 '비고': 'note', '메모': 'note'
@@ -2671,8 +2660,14 @@ class CompostSampleManager extends window.BaseSampleManager {
                 { key: 'sampleType', label: '시료종류' },
                 { key: 'animalType', label: '축종' },
                 { key: 'rawMaterials', label: '원료' },
+                { key: 'farmArea', label: '농장면적' },
                 { key: 'note', label: '비고' }
             ],
+            renderPreviewCell: (record, key) => {
+                if (key !== 'farmArea') return undefined;
+                if (record.farmArea === '') return '⚠️ 확인 필요';
+                return record.farmArea ? `${this.formatNumberWithCommas(record.farmArea)} ${record.farmAreaUnit === 'pyeong' ? '평' : '㎡'}` : '';
+            },
             getCommonData: () => ({
                 date: document.getElementById('importDate').value || new Date().toISOString().slice(0, 10),
                 name: document.getElementById('importName').value.trim(),
@@ -2682,7 +2677,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                 purpose: document.getElementById('importPurpose').value.trim(),
                 now: new Date().toISOString()
             }),
-            buildRecord: (getVal, parseExcelDate, common, rowIdx) => {
+            buildRecord: (getVal, parseExcelDate, common, rowIdx, headerOf) => {
                 const receptionNumber = getVal('receptionNumber') || '';
                 const dateVal = getVal('date');
                 const date = parseExcelDate(dateVal) || common.date;
@@ -2700,7 +2695,10 @@ class CompostSampleManager extends window.BaseSampleManager {
                 const receptionMethod = getVal('receptionMethod') || common.method;
                 const note = getVal('note') || '';
                 // SLS-1-200: 흙토람 양식이 요구하는 항목
-                const farmArea = this.parseFormattedNumber(getVal('farmArea') || '') || 0;
+                const parsedArea = window.SoilLogRecord.parseImportArea(getVal('farmArea'),
+                    window.SoilLogRecord.areaUnitOfHeader(headerOf('farmArea')));
+                // 빈 칸은 종전처럼 0, 읽지 못한 면적은 '' — rowWarning이 이 구분으로 경고한다
+                const farmArea = parsedArea.area === '0' ? 0 : parsedArea.area;
                 const samplingDate = parseExcelDate(getVal('samplingDate')) || '';
 
                 return {
@@ -2721,7 +2719,7 @@ class CompostSampleManager extends window.BaseSampleManager {
                     // 0 고정이면 흙토람 내보내기에서 면적이 무조건 공란이 되고
                     //   (양식상 가축분퇴비 필수), 부숙도 합격선도 조용히 완화된다.
                     farmArea,
-                    farmAreaUnit: 'm2',
+                    farmAreaUnit: parsedArea.unit,
                     samplingDate,
                     sampleType,
                     animalType,
@@ -2749,6 +2747,9 @@ class CompostSampleManager extends window.BaseSampleManager {
                 }
                 return null;
             },
+            rowWarning: (record, rowIdx, raw) => (record.farmArea === ''
+                ? `행 ${rowIdx + 2}: 면적 「${raw('farmArea')}」을(를) 읽지 못해 비워 둡니다. 숫자와 ㎡·평으로 고쳐 다시 올리거나, 가져온 뒤 입력해 주세요.`
+                : null),
             getExistingLogs: () => this.sampleLogs,
             onImportComplete: (records) => {
                 const change = this.beginLogChange();
@@ -3147,47 +3148,14 @@ class CompostSampleManager extends window.BaseSampleManager {
     }
 
     // ========================================
-    // Electron 자동 저장 파일 로드
-    // ========================================
-
-    async loadAutoSaveOnInit() {
-        // 로컬 모드에서만 auto-save 로드 (Firebase 모드에서는 로드 안함)
-        if (window.firebaseConfig?.isEnabled()) {
-            this.log('Firebase 모드: 자동 저장 로드 비활성화됨');
-            return;
-        }
-
-        // 로컬 모드: auto-save 파일에서 로드
-        if (!window.isElectron || !this.FileAPI?.autoSavePath || this.sampleLogs.length > 0) {
-            return;
-        }
-
-        try {
-            const autoSaveData = await window.loadFromAutoSaveFile();
-            if (autoSaveData && autoSaveData.length > 0) {
-                this.sampleLogs = autoSaveData;
-                // 그새 다른 창이 쓴 것과 합쳐 쓴다 (SLS-1-325). 용량 초과여도 복원한 메모리·화면은 그대로 쓴다
-                const written = this._writeStoredLogs();
-                if (!written.ok) (window.logger?.warn || console.warn)('복원 데이터 캐싱 실패(무시):', written.reason);
-                this.filterAndRenderLogs();
-                if (this.receptionNumberInput) {
-                    this.receptionNumberInput.value = this.generateNextReceptionNumber();
-                }
-                this.log('로컬 모드: 자동 저장 파일에서 데이터 로드됨:', autoSaveData.length, '건');
-            }
-        } catch (error) {
-            this.log('자동 저장 파일 로드 오류:', error);
-        }
-    }
-
-    // ========================================
     // 유틸리티 메서드
     // ========================================
 
     formatNumberWithCommas(value) {
-        const num = String(value).replace(/[^\d]/g, '');
-        if (!num) return '';
-        return parseInt(num, 10).toLocaleString('ko-KR');
+        // 소수점을 지우면 1200.5가 12,005가 된다
+        const [int, dec] = String(value).replace(/[^\d.]/g, '').split('.');
+        if (!int) return '';
+        return parseInt(int, 10).toLocaleString('ko-KR') + (dec === undefined ? '' : `.${dec}`);
     }
 
     parseFormattedNumber(value) {

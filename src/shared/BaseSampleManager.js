@@ -1,3 +1,5 @@
+import { hasCloudConfig } from '../settings/year-data.js';
+
 // ========================================
 // Base Sample Manager 클래스
 // 모든 시료 타입의 공통 기능을 관리하는 기본 클래스
@@ -762,7 +764,7 @@ class BaseSampleManager {
         const fileBackupAvailable =
             localStorage.getItem(`${this.moduleKey}AutoSaveEnabled`) === 'true' &&
             (window.isElectron
-                ? !!this.FileAPI?.autoSavePath
+                ? !!this.FileAPI?.autoSavePath && !this._autoSaveBlocked
                 : (this._webAutoSaveOnSave === true && !!this.autoSaveFileHandle));
         const cloudBackupAvailable = window.firestoreDb?.isEnabled() === true;
         return { fileBackupAvailable, cloudBackupAvailable };
@@ -892,6 +894,7 @@ class BaseSampleManager {
         // 연도를 빠르게 바꾸면 앞 연도 읽기가 늦게 끝나 화면을 덮는다 — 그 자료를 고친 뒤 저장하면 다른 연도 키에 쓴다
         const token = this._yearLoadToken = (this._yearLoadToken || 0) + 1;
         const superseded = () => token !== this._yearLoadToken;
+        this._cloudListYear = null;   // 서버 목록을 온전히 받은 연도 — 그때만 「서버에서 지워졌다」를 믿는다
 
         try {
             const yearStorageKey = this.getStorageKey(year);
@@ -942,6 +945,7 @@ class BaseSampleManager {
                             : { data: this.smartMerge(localLogs, firebaseLogs, { allowDeletions: !fromCache }), localOnly: [] };
                         const mergedLogs = merged.data;
                         this.sampleLogs = mergedLogs;
+                        if (!fromCache) this._cloudListYear = String(year);
 
                         this._cacheMergedLogs(yearStorageKey, localRaw, mergedLogs, memoryIds);
                         this.log(` Firebase+로컬 병합 결과 저장 (${mergedLogs.length}건, 로컬 ${localLogs.length}건, 로컬전용 ${merged.localOnly.length}건)`);
@@ -1008,6 +1012,8 @@ class BaseSampleManager {
             // FileAPI 경로 업데이트
             if (this.FileAPI) {
                 await this.FileAPI.updateAutoSavePath(year);
+                if (superseded()) return;
+                if (window.isElectron) await this._checkAutoSaveFile();
                 if (superseded()) return;
             }
 
@@ -1112,32 +1118,135 @@ class BaseSampleManager {
             return;
         }
 
-        // SampleUtils가 있으면 사용
-        if (window.SampleUtils?.initAutoSave) {
-            await window.SampleUtils.initAutoSave({
-                moduleKey: this.moduleKey,
-                moduleName: this.moduleName,
-                FileAPI: this.FileAPI,
-                currentYear: this.selectedYear,
-                log: (...args) => this.log(...args),
-                showToast: window.showToast
-            });
+        await window.SampleUtils?.initAutoSave?.({
+            moduleKey: this.moduleKey,
+            moduleName: this.moduleName,
+            FileAPI: this.FileAPI,
+            currentYear: this.selectedYear,
+            log: (...args) => this.log(...args),
+            showToast: window.showToast
+        });
+    }
 
-            // 자동 저장 파일에서 데이터 로드하는 함수
-            window.loadFromAutoSaveFile = async () => {
-                return await window.SampleUtils.loadFromAutoSaveFile(this.FileAPI, (...args) => this.log(...args));
-            };
-        } else {
-            // 폴백: 기본 자동 저장 처리
-            try {
-                const savedData = await this.FileAPI.loadAutoSave();
-                if (savedData) {
-                    this.lastSavedDataHash = this.hashData(savedData);
-                }
-            } catch (error) {
-                this.log('자동 저장 데이터 로드 실패:', error);
-            }
+    _isAutoSaveEnabled() {
+        return localStorage.getItem(`${this.moduleKey}AutoSaveEnabled`) === 'true';
+    }
+
+    /**
+     * 자동 저장 파일에 쓰기 전 판정. 모든 저장 경로가 autoSaveToFile 로 여기를 거친다 (SLS-1-335).
+     * @returns {Promise<'write'|'skip'|'blocked'>} skip = 쓸 것이 없거나 연도를 여는 중, blocked = 파일의 접수를 지키려고 쓰지 않는다
+     */
+    async _checkAutoSaveFile() {
+        let decision = 'blocked';
+        try {
+            decision = await this._decideAutoSave();
+        } catch (error) {
+            (window.logger?.error || console.error)('자동 저장 파일 확인 실패:', error);
         }
+        this._autoSaveBlocked = decision === 'blocked';
+        if (this._isAutoSaveEnabled()) window.SampleUtils?.updateAutoSaveStatus?.(decision === 'blocked' ? 'error' : 'active');
+        return decision;
+    }
+
+    async _decideAutoSave() {
+        const year = String(this.selectedYear);
+        const key = this.getStorageKey(year);
+        const forYear = () => !!this.FileAPI.autoSavePath?.endsWith(`-${year}.json`);
+        if (this._lastLogsKey !== key) return 'skip';   // 메모리가 아직 다른 연도 목록이다
+        if (!forYear()) await this.FileAPI.updateAutoSavePath(year);
+        const path = this.FileAPI.autoSavePath;
+        if (!path) return 'blocked';
+        const enabled = this._isAutoSaveEnabled();
+        // 키가 없거나 깨졌으면 빈 목록은 「전부 지웠다」가 아니다
+        const emptyByLoss = () => this.sampleLogs.length === 0
+            && !(localStorage.getItem(key) && this._parseStoredLogs(localStorage.getItem(key)));
+
+        if (this._autoSaveCheckedPath !== path) {
+            const saved = await this.FileAPI.loadAutoSave();
+            const cloud = !!window.firebaseConfig?.isEnabled() || await hasCloudConfig();
+            // 기다리는 사이 연도·폴더가 바뀌었으면 읽은 파일은 이 목록의 것이 아니다
+            if (String(this.selectedYear) !== year || this._lastLogsKey !== key || this.FileAPI.autoSavePath !== path || !forYear()) return 'skip';
+            if (saved === false) {
+                return enabled ? this._blockAutoSave('unreadable', '자동 저장 파일을 읽지 못해 덮어쓰지 않았습니다. 파일을 확인하거나 자동 저장 폴더를 바꿔 주세요.') : 'skip';
+            }
+            const missing = this._missingFromMemory(saved || []);
+            if (missing.length > 0) {
+                if (cloud || !emptyByLoss()) {
+                    if (!enabled) return 'skip';
+                    const found = `${year}년 자동 저장 파일에 지금 목록에 없는 접수 ${missing.length}건이 있`;
+                    // 클라우드 PC 에서 되살리면 다른 PC 에서 지운 접수가 다시 올라간다
+                    if (cloud) {
+                        return this._blockAutoSave('missing', `${found}어 덮어쓰지 않았습니다. 필요한 접수면 「JSON 불러오기」로 그 파일을 추가하고, 아니면 자동 저장 폴더를 바꿔 주세요.`);
+                    }
+                    if (this._autoSaveNotice === `missing|${path}` || !confirm(
+                        `${found}습니다.\n목록에 합치시겠습니까?\n\n확인: 합친 뒤 자동 저장을 계속합니다. 필요 없는 접수는 목록에서 지우면 됩니다.\n취소: 파일을 그대로 두고 자동 저장을 멈춥니다.`)) {
+                        return this._blockAutoSave('missing', `${found}어 자동 저장을 멈췄습니다. 자동 저장을 껐다 켜면 다시 합칠 수 있습니다.`);
+                    }
+                }
+                if (!this._restoreFromAutoSave(missing)) return 'blocked';
+            }
+            // 파일이 없을 때는 확인한 것으로 치지 않는다 — 빠진 USB 를 다시 꽂으면 파일이 있다
+            if (saved) this._autoSaveCheckedPath = path;
+        }
+        return emptyByLoss() ? 'skip' : 'write';
+    }
+
+    /** 파일·이유마다 한 번만 알린다. 막힌 동안에는 저장할 때마다 파일을 다시 확인한다 */
+    _blockAutoSave(reason, message) {
+        const notice = `${reason}|${this.FileAPI.autoSavePath}`;
+        if (this._autoSaveNotice !== notice) window.showToast?.(`${message}\n${this.FileAPI.autoSavePath}`, 'error', 10000);
+        this._autoSaveNotice = notice;
+        return 'blocked';
+    }
+
+    /** 파일에만 있는 접수. ID 없던 옛 대장은 열 때마다 id 가 새로 붙으므로 내용으로도 견준다 */
+    _missingFromMemory(saved) {
+        const ids = new Set(this.sampleLogs.map(l => String(l?.id)));
+        const bodies = new Set(this.sampleLogs.map(BaseSampleManager._body));
+        const deletedInCloud = (l) => l.syncedAt && this._cloudListYear === String(this.selectedYear);
+        return this._normalizeStoredLogs(saved.filter(l => l && typeof l === 'object'))
+            .filter(l => !ids.has(String(l.id)) && !bodies.has(BaseSampleManager._body(l)) && !deletedInCloud(l));
+    }
+
+    /** @returns {boolean} 목록에 들였는지. 저장 공간이 모자라도 메모리·화면은 복원본을 쓴다 (SLS-1-198) */
+    _restoreFromAutoSave(missing) {
+        this.sampleLogs = [...this.sampleLogs, ...missing];
+        const written = this._writeStoredLogs();
+        if (!written.ok && written.reason !== 'quota') return false;
+        this.listViewStale = true;
+        this.filterAndRenderLogs();
+        this.updateRecordCount();
+        const numberInput = document.getElementById('receptionNumber');
+        if (numberInput && !this.editingId && !this._isEditing?.()) numberInput.value = this.generateNextReceptionNumber();
+        this.showToast(`자동 저장 파일에서 접수 ${missing.length}건을 되살렸습니다.`, 'success');
+        return true;
+    }
+
+    /** @returns {Promise<boolean|null>} 파일에 썼는지. null = 쓸 것이 없다 */
+    async autoSaveToFile() {
+        if (!this._isAutoSaveEnabled()) return false;
+        if (window.isElectron) {
+            const decision = await this._checkAutoSaveFile();
+            if (decision !== 'write') return decision === 'skip' ? null : false;
+        }
+        const path = this.FileAPI.autoSavePath;
+        const saved = await window.SampleUtils.performAutoSave({
+            FileAPI: this.FileAPI,
+            moduleKey: this.moduleKey,
+            data: this.sampleLogs,
+            webFileHandle: this.autoSaveFileHandle,
+            log: (...args) => this.log(...args)
+        });
+        // 방금 쓴 파일은 다시 확인하지 않는다 — 그 사이 지운 접수를 되살리게 된다
+        if (saved && window.isElectron) this._autoSaveCheckedPath = path;
+        return saved;
+    }
+
+    /** 토글·폴더 버튼 — 앞서 취소했어도 다시 묻는다 */
+    async startAutoSave() {
+        this._autoSaveNotice = null;
+        this._autoSaveCheckedPath = null;   // 꺼 둔 사이 파일이 바뀌었을 수 있다
+        return await this.autoSaveToFile();
     }
 
     /**
@@ -1164,29 +1273,12 @@ class BaseSampleManager {
      */
     async performAutoSave() {
         try {
-            // 자동 저장 활성화 여부 확인
-            const enabledKey = `${this.moduleKey}AutoSaveEnabled`;
-            if (localStorage.getItem(enabledKey) !== 'true') return;
-
-            const currentDataHash = this.hashData(this.sampleLogs);
-
-            // 데이터가 변경된 경우만 저장
-            if (currentDataHash !== this.lastSavedDataHash) {
-                const content = JSON.stringify({
-                    version: '2.0',
-                    exportDate: new Date().toISOString(),
-                    totalRecords: this.sampleLogs.length,
-                    data: this.sampleLogs
-                }, null, 2);
-                const result = await this.FileAPI.autoSave(content);
-
-                if (result) {
-                    this.lastSavedDataHash = currentDataHash;
-                    this.log('✅ 자동 저장 완료');
-                }
-            }
+            // 데이터가 변경된 경우만 저장. 경로를 넣지 않으면 두 연도의 같은 목록(빈 목록 등)을 구분하지 못한다
+            const hash = `${this.FileAPI.autoSavePath}|${this.hashData(this.sampleLogs)}`;
+            if (hash !== this.lastSavedDataHash && await this.autoSaveToFile()) this.lastSavedDataHash = hash;
         } catch (error) {
             this.log('자동 저장 실패:', error);
+            window.SampleUtils?.updateAutoSaveStatus?.('error');
         }
     }
 

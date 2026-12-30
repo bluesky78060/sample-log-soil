@@ -10,7 +10,7 @@ const isElectron = window.electronAPI?.isElectron === true;
  * Web 환경 파일 저장 (File System Access API → Blob 다운로드 폴백)
  * @param {string} content - 저장할 내용
  * @param {string} suggestedName - 제안 파일명
- * @returns {Promise<boolean>} 성공 여부
+ * @returns {Promise<boolean|null>} 성공 여부 (null = 사용자가 취소)
  */
 async function saveFileWeb(content, suggestedName) {
     if ('showSaveFilePicker' in window && window.showSaveFilePicker) {
@@ -27,7 +27,8 @@ async function saveFileWeb(content, suggestedName) {
             await writable.close();
             return true;
         } catch (e) {
-            if (e.name !== 'AbortError') console.error(e);
+            if (e.name === 'AbortError') return null;
+            console.error(e);
             return false;
         }
     } else {
@@ -47,7 +48,7 @@ async function saveFileWeb(content, suggestedName) {
 
 /**
  * Web 환경 파일 열기 (File System Access API)
- * @returns {Promise<string|null>} 파일 내용 또는 null
+ * @returns {Promise<string|null|false>} 파일 내용 (null = 취소, false = 읽기 실패)
  */
 async function openFileWeb() {
     if ('showOpenFilePicker' in window && window.showOpenFilePicker) {
@@ -61,8 +62,9 @@ async function openFileWeb() {
             const file = await handle.getFile();
             return await file.text();
         } catch (e) {
-            if (e.name !== 'AbortError') console.error(e);
-            return null;
+            if (e.name === 'AbortError') return null;
+            console.error(e);
+            return false;
         }
     } else {
         return null;
@@ -103,7 +105,7 @@ function createFileAPI(sampleType) {
          * 파일 저장
          * @param {string} content - 저장할 내용
          * @param {string} suggestedName - 제안 파일명
-         * @returns {Promise<boolean>} 성공 여부
+         * @returns {Promise<boolean|null>} 성공 여부 (null = 사용자가 취소)
          */
         async saveFile(content, suggestedName = 'data.json') {
             if (isElectron && window.electronAPI) {
@@ -119,7 +121,7 @@ function createFileAPI(sampleType) {
                     const result = await window.electronAPI.writeFile(filePath, content);
                     return result.success;
                 }
-                return false;
+                return null;
             } else {
                 // Web 환경: File System Access API 사용
                 return await saveFileWeb(content, suggestedName);
@@ -128,7 +130,7 @@ function createFileAPI(sampleType) {
 
         /**
          * 파일 열기
-         * @returns {Promise<string|null>} 파일 내용 또는 null
+         * @returns {Promise<string|null|false>} 파일 내용 (null = 취소, false = 읽기 실패)
          */
         async openFile() {
             if (isElectron && window.electronAPI) {
@@ -141,9 +143,7 @@ function createFileAPI(sampleType) {
                 });
                 if (filePath) {
                     const result = await window.electronAPI.readFile(filePath);
-                    if (result.success) {
-                        return result.content || null;
-                    }
+                    return result.success ? result.content : false;
                 }
                 return null;
             } else {
@@ -166,17 +166,22 @@ function createFileAPI(sampleType) {
         },
 
         /**
-         * 자동 저장 데이터 로드
-         * @returns {Promise<string|null>} 파일 내용 또는 null
+         * 자동 저장 파일의 접수 목록
+         * @returns {Promise<Array|null|false>} null = 파일 없음, false = 읽지 못했거나 형식이 깨졌다
          */
         async loadAutoSave() {
-            if (isElectron && this.autoSavePath && window.electronAPI) {
+            try {
                 const result = await window.electronAPI.readFile(this.autoSavePath);
-                if (result.success) {
-                    return result.content || null;
-                }
+                if (result.notFound) return null;
+                if (!result.success) return false;
+                if (!result.content.trim()) return [];
+                const parsed = JSON.parse(result.content);
+                const logs = parsed.data || parsed;
+                return Array.isArray(logs) ? logs : false;
+            } catch (error) {
+                (window.logger?.error || console.error)('자동 저장 파일 로드 오류:', error);
+                return false;
             }
-            return null;
         }
     };
 }

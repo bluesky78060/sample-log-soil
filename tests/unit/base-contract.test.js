@@ -118,7 +118,7 @@ describe('SoilSampleManager 계약 보존', () => {
     it('persistRecords를 records가 첫 인자인 자체 정의로 둔다', () => {
         // base에 (newLogs, removedIds) 버전이 들어오면 인자 의미가 역전되어 삭제가 조용히 유실된다.
         // 뒤의 인자는 사용자 조작 커밋(change, commitOpts — SLS-1-325)이다.
-        expect(soilScript).toMatch(/^\s{4}persistRecords\(records(, change = null, commitOpts = \{\})?\)\s*\{/m)
+        expect(soilScript).toMatch(/^\s{4}persistRecords\(records(, change, commitOpts = \{\})?\)\s*\{/m)
     })
 
     it('base 본문 교체 대상 4개를 자체 오버라이드한다', () => {

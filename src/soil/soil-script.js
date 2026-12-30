@@ -124,10 +124,6 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.parcelIdCounter = 0;
         this.resetBundleState();
         this.currentRegistrationData = null;
-        // SLS-1-122: Firebase 삭제 실패 시 보류 큐 — online 복귀 시 재시도해
-        //            클라우드 잔존 문서로 인한 삭제 레코드 부활을 방지한다.
-        this._pendingCloudDeletes = new Set();
-        this._pendingCloudDeleteYears = new Map();   // id → 지운 연도들(Set) (메모리 전용) — 같은 id가 두 연도에 있을 수 있다
         this.listViewStale = true;
         this.currentSearchFilter = {
             dateFrom: '',
@@ -456,7 +452,6 @@ class SoilSampleManager extends window.BaseSampleManager {
             return;
         }
         finish();
-        this.firebaseSaveRecords([...byId.values()]);
         this.filterAndRenderLogs();
         this.log(`옛 하위필지 배정 이관: 접수 ${byId.size}건`);
     }
@@ -640,11 +635,9 @@ class SoilSampleManager extends window.BaseSampleManager {
             if (!item.id) item.id = this.generateId();
         });
 
-        // 로컬 저장 (Firebase는 개별 변경 시 호출자에서 직접 처리)
-        // SLS-1-198: quota 초과 시 return하지 않는다. 이 오버라이드는 Firebase를 직접
-        // 올리지 않으므로, 여기서 끊으면 아래의 파일 자동저장 — Firebase 미설정 센터에서는
-        // **유일한 잔여 백업** — 까지 함께 죽는다. 토스트도 이 경로에서는 클라우드 문구를
-        // 억제한다(cloudWritesInThisPath: false — 업로드는 persistRecords→firebaseSaveRecords 담당).
+        // 로컬 저장 (클라우드는 commitLogChange가 바뀐 접수만 보류함으로 보낸다)
+        // SLS-1-198: quota 초과 시 return하지 않는다. 여기서 끊으면 아래의 파일 자동저장 —
+        // Firebase 미설정 센터에서는 **유일한 잔여 백업** — 까지 함께 죽는다.
         this._localSaveFailed = false;
         const written = this._writeStoredLogs({ guardKeys, replace });
         if (written.ok) {
@@ -657,7 +650,7 @@ class SoilSampleManager extends window.BaseSampleManager {
             if (guardKeys) this._lastWriteFailure = written;
             // stale: 자동저장 파일에도 다른 연도 목록을 쓰지 않는다. legacy: 쓰려던 목록은 버려졌다(다시 읽었다)
             if (guardKeys || written.reason === 'stale' || written.reason === 'legacy') return;
-            this._notifyQuotaExceeded({ cloudWritesInThisPath: false });
+            this._notifyQuotaExceeded();
         }
 
         // 자동 저장 실행
@@ -672,207 +665,32 @@ class SoilSampleManager extends window.BaseSampleManager {
         sessionStorage.setItem('lastSaveTime', new Date().toISOString());
     }
 
-    // ========================================
-    // Firebase 개별 저장 (Quota 절감: 변경분만 write)
-    // ========================================
-
     /**
-     * 레코드를 Firestore에 개별 저장 (백그라운드, fire-and-forget)
-     * @param {Array|Object} logs - 저장할 레코드 (배열 또는 단일 객체)
-     * @param {string|number} [forYear] 기록의 연도 — 기다린 뒤 올리는 쪽은 그사이 바뀐 selectedYear가 아니라 이것을 넘긴다
-     */
-    firebaseSaveRecords(logs, forYear = this.selectedYear) {
-        if (!window.firestoreDb?.isEnabled()) return;
-        const arr = Array.isArray(logs) ? logs : [logs];
-        const year = parseInt(forYear, 10);
-        const promises = this._withoutMemoryOnlyIds(arr)
-            .filter(log => log.id)
-            .map(log => window.firestoreDb.save('soil', year, String(log.id), this._forCloud(log)));
-        Promise.allSettled(promises).then(results => {
-            // save는 실패 시 reject가 아닌 false 반환 — value===false도 실패로 판정해야 함
-            const failed = results.filter(r => r.status === 'rejected' || r.value === false);
-            if (failed.length > 0) {
-                (window.logger?.error || console.error)('Firebase 저장 실패:', failed.length, '건');
-                this.showToast(`클라우드 동기화 ${failed.length}건 실패`, 'warning');
-            }
-        });
-    }
-
-    /**
-     * Firestore는 merge 저장이라 필드가 빠진 레코드(옛 JSON·옛 자동저장)를 올리면 클라우드의
-     * 옛 묶음 id가 남는다 — 올리는 사본에만 ''를 채운다 (SLS-1-312).
+     * Firestore는 merge 저장이라 필드가 빠진 레코드를 올리면 클라우드의 옛 값이 남는다 —
+     * 올리는 사본에만 빈 값을 채운다 (묶음 SLS-1-312, 작물 분할 SLS-1-339).
      */
     _forCloud(log) {
-        return typeof log?.sampleBundleId === 'string' ? log : { ...log, sampleBundleId: '' };
+        return {
+            ...log,
+            sampleBundleId: typeof log.sampleBundleId === 'string' ? log.sampleBundleId : '',
+            cropIndex: log.cropIndex ?? null,
+            cropSplitCount: log.cropSplitCount ?? null
+        };
     }
 
     /**
-     * localStorage 저장 + Firestore 개별 저장을 한 번에 수행하는 편의 메서드.
-     * saveLogs() + firebaseSaveRecords(records) 연쇄 호출 패턴의 단일 소스.
-     * @param {Array|Object} records - Firestore에 동기화할 레코드 (배열 또는 단일 객체)
-     * @param {Object|null} [change] 사용자 조작이면 beginLogChange() — 로컬에 못 쓰면 되돌리고 클라우드에도 올리지 않는다
+     * 사용자 조작을 저장한다. 바뀐 레코드의 업로드는 commitLogChange가 한다.
+     * @param {Array|Object} records 바꾼 레코드 (호출부의 기록용 — 실제 대상은 change와 견줘 정한다)
+     * @param {Object} change beginLogChange() — 로컬에 못 쓰면 되돌리고 클라우드에도 올리지 않는다
      * @param {Object} [commitOpts] commitLogChange 옵션
      * @returns {boolean} 저장됐는지
      */
-    persistRecords(records, change = null, commitOpts = {}) {
-        if (change) {
-            if (!this.commitLogChange(change, commitOpts)) return false;
-        } else {
-            this.saveLogs();
-        }
-        this.firebaseSaveRecords(records);
-        return true;
-    }
-
-    /**
-     * 레코드를 Firestore에서 개별 삭제 (백그라운드, fire-and-forget)
-     * @param {Array|string} ids - 삭제할 ID (배열 또는 단일 문자열)
-     */
-    firebaseDeleteRecords(ids) {
-        if (!window.firestoreDb?.isEnabled()) return;
-        const arr = Array.isArray(ids) ? ids : [ids];
-        const year = parseInt(this.selectedYear, 10);
-        // SLS-1-122: id별 결과를 추적해 실패분만 보류 큐에 적재한다.
-        // 주의: firestoreDb.delete는 실패 시 reject가 아니라 false로 resolve한다
-        // (deleteDocument의 catch → false) — value===false도 실패로 판정해야 한다.
-        const tracked = arr.map(id => ({
-            id: String(id),
-            promise: window.firestoreDb.delete('soil', year, String(id))
-        }));
-        Promise.allSettled(tracked.map(t => t.promise)).then(results => {
-            const failedIds = [];
-            results.forEach((r, i) => {
-                if (r.status === 'rejected' || r.value === false) failedIds.push(tracked[i].id);
-            });
-            if (failedIds.length > 0) {
-                (window.logger?.error || console.error)('Firebase 삭제 실패:', failedIds.length, '건');
-                // SLS-1-122: 실패한 삭제 id를 큐에 보관 → online 복귀 시 재시도(_retryCloudSyncAction).
-                failedIds.forEach(id => {
-                    this._pendingCloudDeletes.add(id);
-                    // 재시도는 지운 연도에서 — 그새 연도를 바꿔도
-                    if (!this._pendingCloudDeleteYears.has(id)) this._pendingCloudDeleteYears.set(id, new Set());
-                    this._pendingCloudDeleteYears.get(id).add(year);
-                });
-                this._handleCloudSyncFailure();
-            }
-        });
-    }
-
-    /**
-     * SLS-1-122: online 복귀 시 재시도 동작 오버라이드.
-     * 베이스 기본 구현은 saveLogs()만 호출하지만, soil의 saveLogs는 로컬 전용이라
-     * 실패한 삭제가 재시도되지 않아 클라우드 문서가 잔존하고 다음 병합에서 부활한다.
-     * → 보류 삭제를 먼저 재시도하고, 성공분만 큐에서 제거한 뒤 전체 동기화를 수행한다.
-     */
-    _retryCloudSyncAction() {
-        if (!window.firestoreDb?.isEnabled()) {
-            // 오프라인 등으로 비활성 — 다음 online 이벤트에서 다시 시도하도록 실패 상태 재무장
-            if (this._pendingCloudDeletes.size > 0) this._handleCloudSyncFailure();
-            return;
-        }
-
-        const year = parseInt(this.selectedYear, 10);
-        const pending = Array.from(this._pendingCloudDeletes);
-
-        if (pending.length === 0) {
-            // 보류 삭제 없음 → 전체 재동기화만
-            this.firebaseBatchSync();
-            return;
-        }
-
-        this.log('🔁 보류 삭제 재시도:', pending.length, '건');
-        const tracked = pending.flatMap(id => {
-            const years = this._pendingCloudDeleteYears.get(id);
-            return (years && years.size > 0 ? Array.from(years) : [year]).map(y => ({
-                id, year: y,
-                promise: window.firestoreDb.delete('soil', y, String(id))
-            }));
-        });
-        Promise.allSettled(tracked.map(t => t.promise)).then(results => {
-            const stillFailed = [];
-            results.forEach((r, i) => {
-                // delete는 실패 시 false resolve — fulfilled여도 value===false면 실패
-                if (r.status === 'fulfilled' && r.value !== false) {
-                    this._pendingCloudDeleteYears.get(tracked[i].id)?.delete(tracked[i].year);
-                } else {
-                    stillFailed.push(tracked[i].id);
-                }
-            });
-            // 성공분만 큐에서 제거 — 한 id의 모든 연도가 지워졌을 때만(실패한 연도는 Set에 남는다)
-            pending.forEach(id => {
-                if (stillFailed.includes(id)) return;
-                this._pendingCloudDeletes.delete(id);
-                this._pendingCloudDeleteYears.delete(id);
-            });
-            if (stillFailed.length > 0) {
-                // 일부 재시도 실패 → 다음 online 복귀에서 다시 시도
-                (window.logger?.warn || console.warn)('보류 삭제 재시도 일부 실패:', stillFailed.length, '건');
-                this._handleCloudSyncFailure();
-            } else {
-                this.log('✅ 보류 삭제 전부 재시도 완료');
-            }
-            // 삭제 정리 후 전체 동기화로 나머지 변경분 반영
-            this.firebaseBatchSync();
-        });
-    }
-
-    /**
-     * 전체 데이터를 Firestore에 동기화 (대량 import 전용)
-     * SLS-1-122: cloudSyncPromise 락으로 동시 batchSave를 직렬화한다.
-     * 메인(sample-log-electron) syncWithCloud의 Promise 락과 동일한 의미 —
-     * 진행 중인 batchSave가 끝난 뒤에야 다음 batchSave가 시작되어 쓰기 순서를 보장한다.
-     * 락 진입 시점에 최신 sampleLogs 스냅샷을 잡으므로, 대기 중 변경분도 누락되지 않는다.
-     * @returns {Promise<void>}
-     */
-    async firebaseBatchSync() {
-        if (!window.firestoreDb?.isEnabled()) return;
-
-        // 이전 동기화가 끝난 뒤 이어서 실행되도록 체인을 건다 (직렬화 락).
-        const previous = this.cloudSyncPromise;
-        const run = (async () => {
-            if (previous) {
-                this.log('⏳ 기존 전체 동기화 대기 중...');
-                await previous.catch(() => {});  // 이전 실패는 흡수, 직렬성만 보장
-            }
-            // 연도 전환의 로드를 기다리는 중이면 메모리는 앞 연도 목록이다 — 새 연도에 올리지 않는다(그 연도 로드가 로컬 전용분을 올린다)
-            if (this._lastLogsKey != null && this._lastLogsKey !== this.getStorageKey(this.selectedYear)) {
-                this.log('연도 전환 중 — 전체 동기화 생략');
-                return;
-            }
-            const snapshot = this._withoutMemoryOnlyIds(this.sampleLogs).map(l => this._forCloud(l)); // 레이스 컨디션 방지: 락 진입 시점 스냅샷
-            if (snapshot.length === 0) {
-                // batchSave는 빈 배열에도 false를 반환하므로 호출 생략 (거짓 실패→재시도 루프 방지, saveLogs와 동일 정책)
-                this.log('빈 데이터 — 전체 동기화 생략');
-                return;
-            }
-            try {
-                // batchSave는 실패 시 throw가 아닌 false 반환 — 반환값 검사 필수
-                const ok = await window.firestoreDb.batchSave('soil', parseInt(this.selectedYear, 10), snapshot);
-                if (ok) {
-                    this.log('Firebase 전체 동기화 완료:', snapshot.length, '건');
-                } else {
-                    (window.logger?.error || console.error)('Firebase 전체 동기화 실패 (batchSave false)');
-                    this._handleCloudSyncFailure(); // 토스트 + online 복귀 재시도
-                }
-            } catch (err) {
-                (window.logger?.error || console.error)('Firebase 전체 동기화 실패:', err);
-                this._handleCloudSyncFailure();
-            }
-        })();
-        this.cloudSyncPromise = run;
-
-        try {
-            await run;
-        } finally {
-            // 자신이 체인의 마지막이면 락 해제 (뒤이은 호출이 이어받았으면 그대로 둠)
-            if (this.cloudSyncPromise === run) {
-                this.cloudSyncPromise = null;
-            }
-        }
+    persistRecords(records, change, commitOpts = {}) {
+        return this.commitLogChange(change, commitOpts);
     }
 
     // ========================================
-    // Override: deleteSample (soil-specific: inline Firebase delete)
+    // Override: deleteSample (soil-specific)
     // ========================================
 
     /** 지운 레코드가 고치던 레코드(그룹 수정이면 그 구성원)면 수정을 취소한다 — 남기면 저장할 때 되살아난다 */
@@ -921,17 +739,13 @@ class SoilSampleManager extends window.BaseSampleManager {
         const removed = this.sampleLogs.find(log => String(log.id) === String(id));
         this.sampleLogs = this.sampleLogs.filter(log => String(log.id) !== String(id));
         const deleted = beforeCount - this.sampleLogs.length;
-        const dissolved = this.dissolveTrivialBundles([window.SampleBundle.bundleIdOf(removed)]);
+        this.dissolveTrivialBundles([window.SampleBundle.bundleIdOf(removed)]);
         // 로컬에 못 쓰면 지우지 않는다 — 클라우드에서도 지우지 않는다 (SLS-1-325)
         if (!this.commitLogChange(change)) return false;
-        if (dissolved.length) this.firebaseSaveRecords(dissolved);
         this.filterAndRenderLogs();
         if (deleted > 0) {
             this.showToast('삭제되었습니다.', 'success');
         }
-
-        // Firebase에서도 삭제
-        this.firebaseDeleteRecords(id);
 
         this._cancelEditIfDeleted([id]);
 
@@ -959,13 +773,9 @@ class SoilSampleManager extends window.BaseSampleManager {
 
         const change = this.beginLogChange();
         this.sampleLogs = this.sampleLogs.filter(log => log.groupId !== groupId);
-        const dissolved = this.dissolveTrivialBundles(groupLogs.map(l => window.SampleBundle.bundleIdOf(l)));
+        this.dissolveTrivialBundles(groupLogs.map(l => window.SampleBundle.bundleIdOf(l)));
         if (!this.commitLogChange(change)) return false;
-        if (dissolved.length) this.firebaseSaveRecords(dissolved);
         this.filterAndRenderLogs();
-
-        // Firebase에서도 삭제
-        this.firebaseDeleteRecords(deleteIds);
 
         this._cancelEditIfDeleted(deleteIds);
 
@@ -1021,7 +831,6 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.sampleLogs = this.sampleLogs.filter(l => !idSet.has(String(l.id)));
         if (!this.commitLogChange(change)) return false;
         this.filterAndRenderLogs();
-        this.firebaseDeleteRecords(deleteIds);
         this._cancelEditIfDeleted(deleteIds);
         this.showToast(`묶음 ${members.length}건이 삭제되었습니다.`, 'success');
     }
@@ -1029,7 +838,7 @@ class SoilSampleManager extends window.BaseSampleManager {
     /**
      * 본번이 하나만 남은 묶음은 푼다 — 혼자 남은 번호에 「묶음」 표시가 남지 않게.
      * @param {Array<string>} bundleIds 살펴볼 묶음 (삭제·수정된 레코드가 속했던 것)
-     * @returns {Array<Object>} 풀린(클라우드에 다시 써야 하는) 레코드
+     * @returns {Array<Object>} 풀린 레코드
      */
     dissolveTrivialBundles(bundleIds) {
         const changed = [];
@@ -1387,7 +1196,6 @@ class SoilSampleManager extends window.BaseSampleManager {
             throw err;
         }
         batch.committed = true;   // 클라우드 업로드보다 먼저 — 그 뒤에 던져도 되돌리지 않게
-        this.firebaseSaveRecords(batch.records);
         this.filterAndRenderLogs();
         this.log('가져오기 레코드 추가:', batch.records.map(r => r.receptionNumber).join(', '));
     }
@@ -3000,14 +2808,10 @@ class SoilSampleManager extends window.BaseSampleManager {
         this.sampleLogs.push(...newLogs);
         // 지운 지번 때문에 접수 밖 번호 하나만 남은 묶음은 푼다 — 삭제 경로들과 같은 규칙 (SLS-1-312).
         // 확인창 뒤에 한다: 취소하면 접수 밖 레코드까지 되돌릴 방법이 없다. 같은 저장에 싣는다 — 실패하면 함께 되돌아간다.
-        const newIdSet = new Set(newLogs.map(l => String(l.id)));
-        const dissolvedOutside = this.dissolveTrivialBundles(oldGroupLogs.map(l => window.SampleBundle.bundleIdOf(l)))
-            .filter(l => !newIdSet.has(String(l.id)));
+        this.dissolveTrivialBundles(oldGroupLogs.map(l => window.SampleBundle.bundleIdOf(l)));
         // 결과를 옮겼으면 로컬 저장이 실패할 때 파일에도 쓰지 않는다 — 되돌릴 저장과 파일 쓰기가 경합한다
         if (!this._commitEdit(change, moved)) return;
 
-        if (removedIds.length > 0) this.firebaseDeleteRecords(removedIds);
-        this.firebaseSaveRecords([...newLogs, ...dissolvedOutside]);
         this.cancelEditMode();
         this.filterAndRenderLogs();
         this.validateAndMarkLogs(newLogs).catch(err => // 그룹 수정 후 재검증 (백그라운드)
@@ -3137,7 +2941,6 @@ class SoilSampleManager extends window.BaseSampleManager {
         const change = this.beginLogChange();
         this.sampleLogs[at] = savedLog;
         if (!this._commitEdit(change, moved)) return; // 그룹 수정과 같다
-        this.firebaseSaveRecords(savedLog);
         this.cancelEditMode();
         this.filterAndRenderLogs();
         this.validateAndMarkLogs([savedLog]).catch(err => // 편집 후 재검증 (백그라운드)
@@ -5866,10 +5669,8 @@ class SoilSampleManager extends window.BaseSampleManager {
                     .map(log => window.SampleBundle.bundleIdOf(log));
                 const change = this.beginLogChange();
                 this.sampleLogs = this.sampleLogs.filter(log => !selectedIds.includes(String(log.id)));
-                const dissolved = this.dissolveTrivialBundles(removedBundles);
+                this.dissolveTrivialBundles(removedBundles);
                 if (!this.commitLogChange(change)) return;
-                this.firebaseDeleteRecords(selectedIds);
-                if (dissolved.length) this.firebaseSaveRecords(dissolved);
                 this.filterAndRenderLogs();
                 if (this.selectAllCheckbox) { this.selectAllCheckbox.checked = false; this.selectAllCheckbox.indeterminate = false; }
                 this._cancelEditIfDeleted(selectedIds);
@@ -6136,10 +5937,9 @@ class SoilSampleManager extends window.BaseSampleManager {
                 const change = this._jsonImportChange;
                 this._jsonImportChange = null;
                 if (!this.commitLogChange(change, { replace: this._jsonImportReplace })) return false; // 가져오지 않은 것으로 되돌린다 (SLS-1-325)
-                // 가져온 옛 대장에도 옛 배정이 있다 — 로드와 같이 옮긴 뒤 올린다(먼저 올리면 늦게 끝난 옛 모양이 덮을 수 있다)
+                // 가져온 옛 대장에도 옛 배정이 있다 — 로드와 같이 옮긴다
                 this._migrateLegacySubLots(this.selectedYear)
-                    .catch(err => (window.logger?.error || console.error)('가져온 대장의 하위필지 배정 이관 실패:', err))
-                    .then(() => this.firebaseBatchSync());
+                    .catch(err => (window.logger?.error || console.error)('가져온 대장의 하위필지 배정 이관 실패:', err));
                 return true;
             },
             renderData: () => this.filterAndRenderLogs(),
@@ -6559,25 +6359,36 @@ class SoilSampleManager extends window.BaseSampleManager {
         const key = this.getStorageKey(year);
         if (this.selectedYear === year && this._lastLogsKey === key) {
             // 그새 같은 연도를 다시 불러왔으면 메모리는 새 객체다 — 표시를 다시 건다
-            for (const l of this.sampleLogs) if (marks.has(String(l.id))) l.addressVerified = marks.get(String(l.id));
+            const usesCloud = this._usesCloud();
+            for (const l of this.sampleLogs) {
+                if (!marks.has(String(l.id))) continue;
+                l.addressVerified = marks.get(String(l.id));
+                if (usesCloud) delete l.syncedAt;   // 아직 올리지 않았다 (SLS-1-339)
+            }
             let written;
             try { written = this._writeStoredLogs(); } catch { written = { ok: false }; }
             if (written.reason === 'stale' || written.reason === 'legacy') return;   // legacy: 메모리를 다시 읽었다 — 옛 사본을 올리지 않는다
             const live = this.sampleLogs.filter(l => marks.has(String(l.id)) && marks.get(String(l.id)) === l.addressVerified);
-            if (live.length > 0) this.firebaseSaveRecords(live, year);
+            this._enqueueCloud(year, live);
+            this._flushCloud();
             return;
         }
         const stored = this._parseStoredLogs(localStorage.getItem(key));
         if (!stored) return;
         const patched = stored.filter(l => marks.has(String(l?.id)));
         if (patched.length === 0) return;
-        patched.forEach(l => { l.addressVerified = marks.get(String(l.id)); });
+        const usesCloud = this._usesCloud();
+        patched.forEach(l => {
+            l.addressVerified = marks.get(String(l.id));
+            if (usesCloud) delete l.syncedAt;
+        });
         try {
             localStorage.setItem(key, JSON.stringify(stored));
         } catch (e) {
             (window.logger?.warn || console.warn)('주소 검증 표시를 앞 연도 대장에 쓰지 못함:', e);
         }
-        this.firebaseSaveRecords(patched, year);
+        this._enqueueCloud(year, patched);
+        this._flushCloud();
     }
 
     async validateAndMarkLogs(logs) {

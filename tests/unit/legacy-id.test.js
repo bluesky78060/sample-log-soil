@@ -52,11 +52,18 @@ const rename = (m, number, name) => {
     return m.commitLogChange(change)
 }
 const cloud = () => {
-    const batchSave = vi.fn(() => Promise.resolve(true))
-    const save = vi.fn(() => Promise.resolve(true))
-    window.firestoreDb = { isEnabled: () => true, batchSave, save }
-    return { batchSave, save, uploadedIds: () => [...batchSave.mock.calls.flatMap(c => c[2]), ...save.mock.calls.map(c => ({ id: c[2] }))].map(d => String(d.id)) }
+    const docs = new Map()
+    let seconds = 1_800_000_000
+    const batchSave = vi.fn((_t, _y, list, onChunk) => {
+        list.forEach(d => docs.set(String(d.id), { ...d, updatedAt: { seconds: ++seconds, nanoseconds: 0 } }))
+        onChunk?.(list.map(d => String(d.id)))
+        return Promise.resolve(true)
+    })
+    const getFromServer = async (_t, _y, ids) => new Map(ids.map(id => [id, docs.get(id) || null]))
+    window.firestoreDb = { isEnabled: () => true, batchSave, getFromServer }
+    return { batchSave, list: () => [...docs.values()], uploadedIds: () => batchSave.mock.calls.flatMap(c => c[2]).map(d => String(d.id)) }
 }
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0)) }
 
 describe('읽는 자리에서는 저장소에 쓰지 않는다', () => {
     it('ID 없는 옛 접수를 읽어도 저장소 문자열은 그대로이고, 메모리에만 서로 다른 id가 붙는다', () => {
@@ -207,7 +214,7 @@ describe('두 창이 ID 없는 대장을 읽고 차례로 저장한다', () => {
         const { uploadedIds } = cloud()
         const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
         await a.saveLogs()
-        expect(uploadedIds()).toEqual(['k1'])
+        expect(uploadedIds()).toEqual([])
         expect(a.sampleLogs.map(l => l.id)).toEqual(['k1'])
         spy.mockRestore()
         await a.saveLogs()
@@ -225,25 +232,18 @@ describe('두 창이 ID 없는 대장을 읽고 차례로 저장한다', () => {
 })
 
 describe('메모리에만 있는 id는 로컬에 써지기 전에 클라우드로 나가지 않는다', () => {
-    it('퇴비: 로컬 쓰기가 용량으로 실패한 배경 저장은 옛 접수를 올리지 않는다 (ID 있는 접수만 올린다)', async () => {
-        localStorage.setItem(KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9' }]))
-        const a = openWindow()
-        const memoryId = a.sampleLogs[0].id
-        const { batchSave, uploadedIds } = cloud()
-        vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
-        await a.saveLogs()
-        expect(batchSave).toHaveBeenCalledTimes(1)
-        expect(uploadedIds()).toEqual(['k'])
-        expect(uploadedIds()).not.toContain(memoryId)
-    })
-
-    it('퇴비: 저장이 성공하면 그때 함께 올라간다', async () => {
+    it('퇴비: 저장이 성공하면 고친 옛 접수가 올라가고, 나머지는 다음 연도 로드가 올린다', async () => {
         localStorage.setItem(KEY, JSON.stringify(legacy))
-        const a = openWindow()
-        const { uploadedIds } = cloud()
-        await a.saveLogs()
-        expect(stored().map(l => l.id)).toEqual(a.sampleLogs.map(l => l.id))
-        expect(uploadedIds().sort()).toEqual(a.sampleLogs.map(l => l.id).sort())
+        const { uploadedIds, list } = cloud()
+        const a = cloudWindow()
+        expect(rename(a, '1', '고침')).toBe(true)
+        await settle()
+        a.loadFromFirebase = async () => ({ data: list(), fromCache: false })
+        const idOf = (n) => stored().find(l => l.receptionNumber === n).id
+        expect(uploadedIds()).toEqual([idOf('1')])
+        await a.loadYearData('2026')
+        await settle()
+        expect(uploadedIds()).toEqual([idOf('1'), idOf('2')])
     })
 
     it('퇴비: 사용자 조작이 용량으로 실패하면 아무것도 올리지 않는다', () => {
@@ -255,24 +255,23 @@ describe('메모리에만 있는 id는 로컬에 써지기 전에 클라우드�
         expect(batchSave).not.toHaveBeenCalled()
     })
 
-    it('토양: 개별 업로드·전체 동기화 모두 아직 안 써진 옛 접수를 뺀다', async () => {
+    it('토양: 주소 검증 표시는 아직 안 써진 옛 접수를 올리지 않는다', async () => {
         localStorage.setItem(SOIL_KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9', isComplete: false }]))
         const a = openSoilWindow()
-        const memoryId = a.sampleLogs[0].id
         const { uploadedIds } = cloud()
-        a.firebaseSaveRecords(a.sampleLogs)
-        await a.firebaseBatchSync()
-        expect(uploadedIds()).toEqual(['k', 'k'])
-        expect(uploadedIds()).not.toContain(memoryId)
+        a._enqueueCloud('2026', a.sampleLogs)
+        await a._flushCloud()
+        expect(uploadedIds()).toEqual(['k'])
     })
 
-    it('토양: 주소 검증 표시의 배경 쓰기가 실패해도 옛 접수는 올리지 않는다', () => {
+    it('토양: 주소 검증 표시의 배경 쓰기가 실패하면 아무것도 올리지 않는다', async () => {
         localStorage.setItem(SOIL_KEY, JSON.stringify([legacy[0], { id: 'k', receptionNumber: '9', isComplete: false }]))
         const a = openSoilWindow()
         const { uploadedIds } = cloud()
         vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw quota() })
         a._persistVerificationMarks('2026', new Map(a.sampleLogs.map(l => [String(l.id), true])))
-        expect(uploadedIds()).toEqual(['k'])
+        await settle()
+        expect(uploadedIds()).toEqual([])
     })
 
     /** 클라우드가 켜진 창 — loadYearData가 서버 응답(res)과 로컬을 병합한다 */
@@ -291,16 +290,18 @@ describe('메모리에만 있는 id는 로컬에 써지기 전에 클라우드�
         const a = cloudWindow({ data: [C], fromCache: false })
         const { batchSave, uploadedIds } = cloud()
         await a.loadYearData('2026')
-        expect(stored()).toEqual([legacy[0], C, { id: 'k', receptionNumber: '9' }])   // 옛 접수에 id가 써지지 않았다
+        await settle()
+        expect(stored().map(({ cloudAt, syncedAt, ...l }) => l)).toEqual([legacy[0], { id: 'c1', receptionNumber: '5' }, { id: 'k', receptionNumber: '9' }])   // 옛 접수에 id가 써지지 않았다
         expect(a.sampleLogs.map(l => l.receptionNumber)).toEqual(['1', '5', '9'])
         expect(a.sampleLogs.every(l => typeof l.id === 'string' && l.id !== '')).toBe(true)
         expect(uploadedIds()).toEqual(['k'])                    // 로컬 전용 중 ID가 저장돼 있는 것만
         // 첫 저장이 id를 쓰고, 그때 올린다
         batchSave.mockClear()
-        await a.saveLogs()
+        expect(rename(a, '1', '고침')).toBe(true)
+        await settle()
         expect(stored().map(l => l.receptionNumber)).toEqual(['1', '5', '9'])
         expect(stored().every(l => l.id)).toBe(true)
-        expect(uploadedIds().sort()).toEqual(stored().map(l => String(l.id)).sort())
+        expect(uploadedIds()).toEqual([String(stored()[0].id)])
     })
 
     it('4차 리뷰 MAJOR: 서버 삭제를 확인한 접수는 첫 저장 전에 오프라인으로 다시 읽어도 되살아나지 않고 다시 올라가지도 않는다', async () => {
@@ -382,6 +383,7 @@ describe('메모리에만 있는 id는 로컬에 써지기 전에 클라우드�
         const a = cloudWindow({ data: [C], fromCache: false })
         const { uploadedIds } = cloud()
         await a.loadYearData('2026')
+        await settle()
         expect(stored().map(l => l.id).sort()).toEqual(['c1', 'k'])
         expect(uploadedIds()).toEqual(['k'])
     })

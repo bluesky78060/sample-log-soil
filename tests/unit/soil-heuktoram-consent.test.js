@@ -44,8 +44,6 @@ function createManager() {
     m.renderParcelCard = () => {}
     m.persistRecords = () => {}
     m.saveLogs = function () { this._lastWriteFailure = null }   // 저장 성공을 알린다 (commitLogChange 계약)
-    m.firebaseSaveRecords = () => {}
-    m.firebaseDeleteRecords = () => {}
     m.filterAndRenderLogs = () => {}
     m.validateAndMarkLogs = () => Promise.resolve()
     m.switchView = () => {}

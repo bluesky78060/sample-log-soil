@@ -224,7 +224,7 @@ class CompostSampleManager extends window.BaseSampleManager {
     /**
      * base는 completed 필드를 채우지만 퇴비는 전 구간 isComplete만 사용한다.
      * base 구현을 그대로 두면 loadYearData마다 무의미한 completed:false가 주입되고
-     * saveLogs() → batchSave 경로로 Firestore 문서까지 오염된다.
+     * 저장·업로드 경로로 Firestore 문서까지 오염된다.
      * 토양은 soil-script.js가 자체 오버라이드하므로 이 결정의 영향을 받지 않는다.
      * @param {Array} logs
      * @returns {Array} 원본 그대로
@@ -992,6 +992,7 @@ class CompostSampleManager extends window.BaseSampleManager {
 
         if (logsChanged) {
             this.refreshLiquidNotes();   // 다른 창의 접수가 번호 중복 판정에 들어오게
+            this._flushCloud();          // 분석 창은 보류함에 넣기만 한다 — 올리는 것은 이 창이다 (SLS-1-339)
         }
 
         // 캐시를 비워야 버튼 라벨(결과입력/결과확인)이 갱신된다
@@ -1711,7 +1712,7 @@ class CompostSampleManager extends window.BaseSampleManager {
 
         const btnBulkDelete = document.getElementById('deleteSelectedBtn');
         if (btnBulkDelete) {
-            btnBulkDelete.addEventListener('click', async () => {
+            btnBulkDelete.addEventListener('click', () => {
                 const selectedIds = Array.from(document.querySelectorAll('.row-checkbox:checked')).map(cb => cb.dataset.id);
 
                 if (selectedIds.length === 0) {
@@ -1725,18 +1726,6 @@ class CompostSampleManager extends window.BaseSampleManager {
                     if (!this.commitLogChange(change)) return; // 로컬에 못 쓰면 클라우드에서도 지우지 않는다 (SLS-1-325)
                     this.filterAndRenderLogs();
                     this.selectAllCheckbox.checked = false;
-
-                    // Firebase에서도 삭제 (await로 완료 보장)
-                    if (window.firestoreDb?.isEnabled()) {
-                        try {
-                            await Promise.all(selectedIds.map(id =>
-                                window.firestoreDb.delete('compost', parseInt(this.selectedYear, 10), id)
-                            ));
-                            this.log('Firebase 일괄 삭제 완료:', selectedIds.length, '건');
-                        } catch (err) {
-                            (window.logger?.error || console.error)('Firebase 일괄 삭제 실패:', err);
-                        }
-                    }
 
                     this.showToast(`${selectedIds.length}건이 삭제되었습니다.`, 'success');
                 }

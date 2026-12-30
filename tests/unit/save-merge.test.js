@@ -387,13 +387,29 @@ describe('R2-3 키 순서·동기화 메타데이터만 다른 것은 「고쳤�
     })
 })
 
+/** 업로드·삭제를 [연도, id] 로 적는 가짜 클라우드 */
+function fakeCloud(existing = []) {
+    const calls = { ups: [], dels: [], delOk: () => true }
+    const docs = new Map(existing.map(id => [id, { id, updatedAt: { seconds: 1, nanoseconds: 0 } }]))
+    window.firestoreDb = {
+        isEnabled: () => true,
+        getFromServer: async (_t, _y, ids) => new Map(ids.map(id => [id, docs.get(id) || null])),
+        batchSave: async (_t, y, list) => {
+            list.forEach(l => { calls.ups.push([y, l.id]); docs.set(l.id, { ...l, updatedAt: { seconds: 2, nanoseconds: 0 } }) })
+            return true
+        },
+        delete: async (_t, y, id) => { calls.dels.push([y, id]); return calls.delOk(y) },
+    }
+    return calls
+}
+const outbox = (year) => JSON.parse(localStorage.getItem(`soilCloudPending_${year}`) || '{}')
+
 describe('R2-4 토양 클라우드 업로드는 그 기록의 연도로 간다', () => {
     it('VWorld 검증 중 연도를 바꾸면 표시는 원래 연도 대장에 쓰고, 클라우드도 원래 연도로 올린다', async () => {
         const OTHER = '2025'
         const m = soilManager([{ id: 'v1', receptionNumber: '1', lotAddress: '내성리 1', isComplete: false }])
         localStorage.setItem(`soilSampleLogs_${OTHER}`, JSON.stringify([{ id: 'x1', receptionNumber: '1', isComplete: false }]))
-        const saves = []
-        window.firestoreDb = { isEnabled: () => true, save: vi.fn(async (t, y, id) => { saves.push([y, id]); return true }) }
+        const { ups } = fakeCloud()
         let resolve
         m.validateParcelAddress = () => new Promise(r => { resolve = r })
         const run = m.validateAndMarkLogs([m.sampleLogs[0]])
@@ -402,31 +418,9 @@ describe('R2-4 토양 클라우드 업로드는 그 기록의 연도로 간다',
         m.sampleLogs = m._readStoredLogs(`soilSampleLogs_${OTHER}`)
         resolve(true)
         await run
+        await vi.waitFor(() => expect(ups).toEqual([[Number(YEAR), 'v1']]))
         expect(soilStored()[0].addressVerified).toBe(true)
         expect(JSON.parse(localStorage.getItem(`soilSampleLogs_${OTHER}`))[0].addressVerified).toBeUndefined()
-        expect(saves).toEqual([[Number(YEAR), 'v1']])
-    })
-
-    it('보류된 클라우드 삭제는 연도를 바꾼 뒤 재시도해도 지운 연도에서 지운다', async () => {
-        const m = soilManager([])
-        const deletes = []
-        window.firestoreDb = { isEnabled: () => true, delete: vi.fn(async (t, y, id) => { deletes.push([y, id]); return false }), batchSave: vi.fn(async () => true) }
-        m._handleCloudSyncFailure = vi.fn()
-        m.firebaseDeleteRecords(['d1'])
-        await vi.waitFor(() => expect(m._pendingCloudDeletes.has('d1')).toBe(true))
-        m.selectedYear = '2025'
-        m._retryCloudSyncAction()
-        await vi.waitFor(() => expect(deletes).toHaveLength(2))
-        expect(deletes[1]).toEqual([Number(YEAR), 'd1'])
-    })
-
-    it('연도 전환의 로드를 기다리는 사이에는 전체 동기화로 다른 연도 목록을 올리지 않는다', async () => {
-        const m = soilManager([{ id: 'a1', receptionNumber: '1', isComplete: false }])
-        const batchSave = vi.fn(async () => true)
-        window.firestoreDb = { isEnabled: () => true, batchSave }
-        m.selectedYear = '2025'
-        await m.firebaseBatchSync()
-        expect(batchSave).not.toHaveBeenCalled()
     })
 })
 
@@ -518,37 +512,41 @@ describe('R3-2 토양 주소 검증 — 검증한 기록만 올린다', () => {
             { id: 'v1', receptionNumber: '1', lotAddress: '내성리 1', isComplete: false },
             { id: 'v2', receptionNumber: '2', lotAddress: '내성리 2', isComplete: false },
         ])
-        const saves = []
-        window.firestoreDb = { isEnabled: () => true, save: vi.fn(async (t, y, id) => { saves.push([y, id]); return true }) }
+        const { ups } = fakeCloud()
         m.validateParcelAddress = async () => true
         await m.validateAndMarkLogs([m.sampleLogs[0]])
-        expect(saves).toEqual([[Number(YEAR), 'v1']])
+        await vi.waitFor(() => expect(ups).toEqual([[Number(YEAR), 'v1']]))
         expect(soilStored().find(l => l.id === 'v1').addressVerified).toBe(true)
     })
 })
 
 describe('R3-3 보류 클라우드 삭제 — 같은 id가 두 연도에 있어도 각각 지운다', () => {
     it('두 연도의 삭제가 모두 실패했으면 재시도는 두 연도 모두 지우고, 실패한 연도만 남긴다', async () => {
-        const m = soilManager([])
-        const deletes = []
-        let ok = () => false
-        window.firestoreDb = { isEnabled: () => true, delete: vi.fn(async (t, y, id) => { deletes.push([y, id]); return ok(y) }), batchSave: vi.fn(async () => true) }
-        m._handleCloudSyncFailure = vi.fn()
-        m.firebaseDeleteRecords(['d1'])
-        await vi.waitFor(() => expect(deletes).toHaveLength(1))
+        const d1 = { id: 'd1', receptionNumber: '1', isComplete: false, cloudAt: { seconds: 1, nanoseconds: 0 } }
+        const m = soilManager([d1])
+        m.cancelEditMode = vi.fn()
+        localStorage.setItem('soilSampleLogs_2025', JSON.stringify([d1]))
+        const calls = fakeCloud(['d1'])
+        calls.delOk = () => false
+        await m.deleteSample('d1')
+        await vi.waitFor(() => expect(calls.dels).toHaveLength(1))
         m.selectedYear = '2025'
-        m.firebaseDeleteRecords(['d1'])
-        await vi.waitFor(() => expect(m._pendingCloudDeleteYears.get('d1')?.size).toBe(2))
-        ok = (y) => y === 2025
-        m._retryCloudSyncAction()
-        await vi.waitFor(() => expect(m._pendingCloudDeleteYears.get('d1')?.size).toBe(1))
-        expect(deletes.slice(2).sort()).toEqual([[2025, 'd1'], [Number(YEAR), 'd1']])
-        expect(m._pendingCloudDeletes.has('d1')).toBe(true)
-        expect([...m._pendingCloudDeleteYears.get('d1')]).toEqual([Number(YEAR)])
-        ok = () => true
-        m._retryCloudSyncAction()
-        await vi.waitFor(() => expect(m._pendingCloudDeletes.has('d1')).toBe(false))
-        expect(deletes.slice(4)).toEqual([[Number(YEAR), 'd1']])
+        m.sampleLogs = m._readStoredLogs('soilSampleLogs_2025')
+        await m.deleteSample('d1')
+        await vi.waitFor(() => expect(m._cloudSyncFailed).toBe(true))
+        await m._flushCloud()
+        calls.dels.length = 0
+        calls.delOk = (y) => y === 2025
+        await m._flushCloud()
+        expect(calls.dels.slice().sort()).toEqual([[2025, 'd1'], [Number(YEAR), 'd1']])
+        expect(Object.keys(outbox(2025))).toEqual([])
+        expect(Object.keys(outbox(YEAR))).toEqual(['d1'])
+        calls.dels.length = 0
+        calls.delOk = () => true
+        await m._flushCloud()
+        expect(calls.dels).toEqual([[Number(YEAR), 'd1']])
+        expect(outbox(YEAR)).toEqual({})
+        m.destroy()
     })
 })
 

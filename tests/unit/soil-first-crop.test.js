@@ -50,8 +50,8 @@ function manager(seed) {
     const m = new window.SoilSampleManager()
     m.selectedYear = '2026'
     m.sampleLogs = m.migrateCompletedField(m._readStoredLogs(KEY))
-    for (const fn of ['log', 'updateRecordCount', 'filterAndRenderLogs', 'autoSaveToFile', 'firebaseSaveRecords',
-        'firebaseDeleteRecords', 'switchView', 'showRegistrationResult', 'runVerificationForModal']) m[fn] = () => {}
+    for (const fn of ['log', 'updateRecordCount', 'filterAndRenderLogs', 'autoSaveToFile',
+        'switchView', 'showRegistrationResult', 'runVerificationForModal']) m[fn] = () => {}
     m.showToast = vi.fn()
     m.validateAndMarkLogs = () => Promise.resolve()
     const el = () => document.createElement('input')

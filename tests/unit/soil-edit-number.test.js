@@ -55,7 +55,7 @@ function manager(seed) {
     m.selectedYear = '2026'
     m.sampleLogs = m.migrateCompletedField(m._readStoredLogs(KEY))
     for (const fn of ['log', 'renderParcelCard', 'updateRecordCount', 'filterAndRenderLogs', 'autoSaveToFile',
-        'firebaseSaveRecords', 'firebaseDeleteRecords', 'switchView']) m[fn] = () => {}
+        'switchView']) m[fn] = () => {}
     m.showToast = vi.fn()
     m.validateAndMarkLogs = () => Promise.resolve()
     const el = () => document.createElement('input')

@@ -153,7 +153,7 @@ describe('src/index.js 배선', () => {
             expect(h).not.toMatch(/devServerUrl:\s*VITE_DEV_SERVER_URL/)
             const starts = h.match(/[\w.]+\.startsWith\([^)]*\)/g) || []
             for (const s of starts) {
-                expect(s).toMatch(/^(url\.startsWith\('file:\/\/'\)|realFilePath\.startsWith\(DOCS_DIR)/)
+                expect(s).toMatch(/^(url\.startsWith\('file:\/\/'\)|isInside\(url, APP_DOCS\))/)
             }
         }
     })

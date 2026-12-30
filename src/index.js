@@ -8,7 +8,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { autoUpdater } = require('electron-updater');
 const { isDevServerReachable, isDevNavigationAllowed } = require('./dev-server-probe');
-const { createFileAccess } = require('./file-access');
+const { createFileAccess, isInside } = require('./file-access');
 
 /**
  * 최소 .env 로더 (dotenv 의존성 없이 동작)
@@ -93,18 +93,8 @@ const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost
 /** @type {Electron.BrowserWindow | null} */
 let mainWindow = null;
 
-/**
- * M-3: 앱의 실제 docs 디렉토리 절대 경로 (will-navigate 검증용)
- * realpath로 심볼릭 링크 해석 (존재하지 않으면 resolve 경로 사용)
- */
-const DOCS_DIR = (() => {
-    const resolved = path.resolve(__dirname, '..', 'docs');
-    try {
-        return fs.realpathSync(resolved);
-    } catch {
-        return resolved;
-    }
-})();
+// 앱 화면의 루트. loadFile 과 같은 경로를 쓴다 — realpath 한 값과 비교하면 정션 프로필에서 빈 화면이 된다
+const APP_DOCS = path.join(__dirname, '..', 'docs');
 
 /**
  * M-4: IPC 호출 Rate Limiting (DoS 방지)
@@ -289,23 +279,8 @@ const createWindow = () => {
     }
     // M-3: file:// 프로토콜이고 실제 docs 디렉토리 내의 파일이면 허용
     if (url.startsWith('file://')) {
-      try {
-        const fileUrl = new URL(url);
-        const filePath = decodeURIComponent(fileUrl.pathname);
-        // Windows: pathname이 /C:/... 형식 → 선행 슬래시 제거
-        const normalizedPath = process.platform === 'win32' ? filePath.replace(/^\//, '') : filePath;
-        let realFilePath;
-        try {
-          realFilePath = fs.realpathSync(normalizedPath);
-        } catch {
-          realFilePath = path.resolve(normalizedPath);
-        }
-        if (realFilePath.startsWith(DOCS_DIR + path.sep) || realFilePath === DOCS_DIR) {
-          return;
-        }
-      } catch {
-        // 경로 파싱 실패 시 차단
-      }
+      // 문자열 판정만 한다 — 거부할 네트워크 경로를 파일시스템에 묻지 않는다
+      if (isInside(url, APP_DOCS)) return;
     }
     event.preventDefault(); // 외부 URL 차단
   });
@@ -320,6 +295,11 @@ const createWindow = () => {
 app.whenReady().then(() => {
   // CSP (Content-Security-Policy) 및 보안 헤더 설정
   // file:// 프로토콜에만 적용 (외부 URL은 가로채지 않음)
+  // 화면 스크립트가 fetch('file://…') 로 PC 의 파일을 읽지 못하게 앱 파일만 통과시킨다 (SLS-1-344).
+  session.defaultSession.webRequest.onBeforeRequest(
+    { urls: ['file://*/*', 'file:///*'] },
+    (details, callback) => callback({ cancel: !isInside(details.url, APP_DOCS) })
+  );
   session.defaultSession.webRequest.onHeadersReceived(
     { urls: ['file:///*'] },  // 필터: file:// URL만 가로채기 (macOS/Linux)
     (details, callback) => {
@@ -346,6 +326,7 @@ app.whenReady().then(() => {
           "connect-src 'self' https://*.firebaseio.com https://*.googleapis.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.ipify.org https://business.juso.go.kr https://api.vworld.kr https://api.telegram.org https://api.emailjs.com https://api.github.com; " +
           "img-src 'self' file: data:; " +
           "frame-src 'self'; " +  // SLS-1-20: Kakao 우편번호 iframe 도메인 제거
+          "worker-src 'none'; " +  // 워커의 file: 요청은 onBeforeRequest 를 타지 않는다 (SLS-1-344)
           "object-src 'none'; " +  // Flash, Java 등 플러그인 차단
           "base-uri 'self'; " +     // <base> 태그 제한
           "form-action 'self'; " +   // 폼 제출 대상 제한
@@ -496,22 +477,8 @@ function makePopupWindowHandler({ getRef, setRef, title, route, dirName, notFoun
         // M-3: 외부 URL 네비게이션 차단 (메인 윈도우와 동일)
         win.webContents.on('will-navigate', (event, url) => {
             if (url.startsWith('file://')) {
-                try {
-                    const fileUrl = new URL(url);
-                    const filePath = decodeURIComponent(fileUrl.pathname);
-                    const normalizedPath = process.platform === 'win32' ? filePath.replace(/^\//, '') : filePath;
-                    let realFilePath;
-                    try {
-                        realFilePath = fs.realpathSync(normalizedPath);
-                    } catch {
-                        realFilePath = path.resolve(normalizedPath);
-                    }
-                    if (realFilePath.startsWith(DOCS_DIR + path.sep) || realFilePath === DOCS_DIR) {
-                        return;
-                    }
-                } catch {
-                    // 경로 파싱 실패 시 차단
-                }
+                // 문자열 판정만 한다 — 거부할 네트워크 경로를 파일시스템에 묻지 않는다
+                if (isInside(url, APP_DOCS)) return;
                 event.preventDefault();
                 return;
             }

@@ -7,6 +7,18 @@
 
 const PROTECTED_FILES = ['settings.json', 'firebase-auth.json'];
 
+/** file: URL 이 root 아래인가. 화면의 fetch('file://…') 를 앱 파일로 묶는다 (SLS-1-344) */
+function isInside(url, root, p = require('node:path'), toPath = require('node:url').fileURLToPath) {
+    if (!url.startsWith('file:')) return false;
+    try {
+        // loadFile 은 경로의 % 를 그대로 두므로, %XX 가 아닌 % 는 여기서 %25 로 바꾼다
+        const rel = p.relative(root, toPath(url.replace(/%(?![0-9a-f]{2})/gi, '%25')));
+        return rel !== '' && rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel);
+    } catch {
+        return false;
+    }
+}
+
 /**
  * @param {{ p: import('node:path').PlatformPath, realpath: (f: string) => Promise<string>, sampleTypes: string[],
  *           getUserData: () => string, getAutoSaveFolder: () => string | undefined }} deps
@@ -44,7 +56,13 @@ function createFileAccess({ p, realpath, sampleTypes, getUserData, getAutoSaveFo
             if (!filePath || typeof filePath !== 'string') {
                 return { valid: false, error: '유효하지 않은 파일 경로입니다.' };
             }
-            const wasApproved = approved[mode].delete(p.resolve(filePath)); // 확인과 동시에 소모한다
+            const absolute = p.resolve(filePath);
+            const wasApproved = approved[mode].delete(absolute); // 확인과 동시에 소모한다
+            // 거부할 네트워크 경로는 realpath 도 부르지 않는다 — 부르는 것만으로 그 서버에 접속한다
+            const under = (dir) => !!dir && lower(absolute).startsWith(lower(p.join(dir, p.sep)));
+            if (p.sep === '\\' && absolute.startsWith('\\\\') && !wasApproved && !under(getUserData()) && !under(getAutoSaveFolder())) {
+                return { valid: false, error: '허용되지 않은 경로입니다.' };
+            }
             const real = await resolveReal(filePath);
             if (!real) return { valid: false, error: '허용되지 않은 경로입니다.' };
             const userData = await resolveReal(getUserData());
@@ -69,4 +87,4 @@ function createFileAccess({ p, realpath, sampleTypes, getUserData, getAutoSaveFo
     };
 }
 
-module.exports = { createFileAccess };
+module.exports = { createFileAccess, isInside };

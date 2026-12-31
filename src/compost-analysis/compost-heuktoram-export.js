@@ -185,6 +185,10 @@ import { hasPhone, heuktoramMobile } from '../shared/heuktoram-phone.js';
         const areaSqm = F.getAreaInSqm(log.farmArea, log.farmAreaUnit);
         const r = result || {};
         const row = new Array(COLS).fill('');
+        // 축종·시료종류를 바꾼 뒤 남은 값은 싣지 않는다. 판정은 검정결과 화면과 같은 원문으로,
+        // 단 `소·젖소`는 파일에 소로 나가므로 소로 본다
+        const animal = log.animalType === '소·젖소' ? '소' : (log.animalType || '');
+        const measured = (key) => F.appliesTo(key, log.sampleType || '가축분퇴비', animal) ? (r[key] ?? '') : '';
         const personal = personalInfoAllowed(log);
 
         row[0] = '검사결과통보용';                 // A 용도구분 — 전자인계 미사용 → 고정
@@ -219,9 +223,9 @@ import { hasPhone, heuktoramMobile } from '../shared/heuktoram-phone.js';
         row[29] = log.purpose || '';               // AD
         row[30] = MATURITY_MAP[r.maturity] || '';  // AE
         row[31] = r.moisture ?? '';                // AF
-        row[32] = r.copper ?? '';                  // AG
-        row[33] = r.zinc ?? '';                    // AH
-        row[34] = r.salinity ?? '';                // AI
+        row[32] = measured('copper');              // AG
+        row[33] = measured('zinc');                // AH
+        row[34] = measured('salinity');            // AI
         row[35] = r.nitrogen ?? '';                // AJ
         row[36] = r.phosphorus ?? '';              // AK
         row[37] = r.potassium ?? '';               // AL

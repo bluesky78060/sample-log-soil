@@ -728,6 +728,8 @@ ipcMain.handle('select-auto-save-folder', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
         title: '자동 저장 폴더 선택',
         properties: ['openDirectory', 'createDirectory'],
+        // Electron 43+ 는 지정이 없으면 매번 다운로드 폴더에서 시작한다
+        defaultPath: String(loadSettings().autoSaveFolder || ''),
         buttonLabel: '폴더 선택'
     });
 

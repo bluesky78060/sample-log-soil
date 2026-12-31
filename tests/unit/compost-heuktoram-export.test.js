@@ -170,7 +170,10 @@ describe('실물 양식 구조 대조', () => {
             zinc: '12.4', salinity: '5.9', nitrogen: '5.9', phosphorus: '3.5', potassium: '4.1',
             finalOpinion: '의견',
         })
-        expect(E.buildRow(ex, r).map(String)).toEqual(rowOf(real, 4))
+        // SLS-1-340: 돼지의 검사 항목이 아닌 염분(AI)만 실물과 다르게 비운다
+        const expected = rowOf(real, 4)
+        expected[XLSX.utils.decode_col('AI')] = ''
+        expect(E.buildRow(ex, r).map(String)).toEqual(expected)
     })
 
     it('6d. 실물 6행(AO=N인데 신청자명 있음)과 L·M·U·AN~AP가 같다', () => {
@@ -255,6 +258,26 @@ describe('값 매핑 — 열 위치는 fixture 헤더로 찾는다', () => {
         expect(row[colOf('지번 구분')]).toBe('산')
         expect(row[colOf('지번1')]).toBe('12')
         expect(row[colOf('지번2')]).toBe('3')
+    })
+
+    it('14b. 지금 시료종류·축종의 검사 항목이 아닌 옛 구리·아연·염분은 싣지 않는다', () => {
+        const all = result({ salinity: '1.5' })
+        const of = (over) => {
+            const row = E.buildRow(log(over), all)
+            return ['AG', 'AH', 'AI'].map(c => row[XLSX.utils.decode_col(c)])
+        }
+        const L = '가축분뇨발효액'
+        expect(of({ animalType: '소' })).toEqual(['', '', '1.5'])
+        expect(of({ animalType: '소·젖소' })).toEqual(['', '', '1.5'])
+        expect(of({ animalType: '돼지' })).toEqual(['210', '880', ''])
+        expect(of({ animalType: '메추리' })).toEqual(['', '', ''])
+        expect(of({ animalType: '' })).toEqual(['', '', ''])
+        expect(of({ sampleType: L, animalType: '소' })).toEqual(['', '', ''])
+        expect(of({ sampleType: L, animalType: '돼지' })).toEqual(['210', '880', ''])
+        // 옛 표기·빈값은 검정결과 화면과 같이 퇴비 규칙
+        expect(of({ sampleType: '가축분액비', animalType: '소' })).toEqual(['', '', '1.5'])
+        expect(of({ sampleType: '', animalType: '돼지' })).toEqual(['210', '880', ''])
+        expect(all).toEqual(result({ salinity: '1.5' }))
     })
 
     it('15. 축종 매핑 — 소 → 소·젖소, 없는 축종은 기타 + 원문 비고', () => {
